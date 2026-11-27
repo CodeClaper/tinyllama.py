@@ -35,5 +35,5 @@ flash-attn = ["flash-attn>=2.7.0"]
 Homepage = "https://github.com/CodeClaper/tinyllama.py"
 
 [tool.setuptools.packages.find]
-include = ["src*"]
+include = ["src*", "cscr*"]
 exclude = ["tests", "tests.*"]

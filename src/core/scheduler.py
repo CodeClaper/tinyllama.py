@@ -138,7 +138,7 @@ class Scheduler:
                 self.running.append(seq_group)
                 num_batched_tokens += num_prompt_tokens
                 num_cur_seqs += num_new_seqs
-                prompt_group_ids.append(seq_group.reqeust_id)
+                prompt_group_ids.append(seq_group.request_id)
         
         scheduler_result = SchedulerResult(
             blocks_to_swap_in=blocks_to_swap_in,
@@ -195,7 +195,7 @@ class Scheduler:
         seq_group_metadata_list: List[SequenceGroupMetadata] = []
 
         for seq_group in self.running:
-            is_prompt = seq_group.reqeust_id in prompt_group_ids
+            is_prompt = seq_group.request_id in prompt_group_ids
             seq_data: Dict[int, SequenceData] = {}
             block_tables: Dict[int, List[int]] = {}
             for seq in seq_group.get_seqs(status=SequenceStatus.RUNNING):
@@ -204,7 +204,7 @@ class Scheduler:
                 block_tables[seq_id] = self.block_manager.get_block_table(seq)
 
             seq_group_metadata = SequenceGroupMetadata(
-                reqeust_id=seq_group.reqeust_id,
+                request_id=seq_group.request_id,
                 is_prompt=is_prompt,
                 seq_data=seq_data,
                 sampling_params=seq_group.sampling_params,

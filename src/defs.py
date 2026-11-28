@@ -110,7 +110,7 @@ class RequestOutput:
         # Every sequence in the sequence group should have the same prompt.
         prompt = top_n_seqs[0].prompt
         prompt_token_ids = top_n_seqs[0].data.prompt_token_ids
-        return cls(seq_group.reqeust_id, prompt, prompt_token_ids, outputs)
+        return cls(seq_group.request_id, prompt, prompt_token_ids, outputs)
 
 
 

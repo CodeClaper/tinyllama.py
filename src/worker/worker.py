@@ -2,11 +2,14 @@ import torch
 import random
 import numpy as np
 
-from typing import Dict, List, Tuple
+from typing import Dict, List, Tuple, Set
+
+from transformers.models.emu3.image_processing_emu3 import smart_resize
 from src.attention.backends.abstract import AttentionMetadata
 from src.attention.selector import get_attn_backend
 from src.config import CacheConfig, ModelConfig, SchedulerConfig
 from src.core.cache_engine import CacheEgnine
+from src.lora.request import LoRARequest
 from src.model_executor.model_loader import load_model
 from src.sampler_params import SamplerParams
 from src.sequence import SequenceData, SequenceGroupMetadata, SequenceOutputs
@@ -34,6 +37,141 @@ class Worker:
             if model_config is not None 
             else torch.get_default_dtype()
         )
+        self.sliding_window = model_config.get_sliding_window()
+
+    def _prepare_inputs(
+        self, 
+        seq_group_metadata_list: List[SequenceGroupMetadata]
+    ) -> Tuple[torch.Tensor, torch.Tensor, AttentionMetadata]:
+        is_prompt = any(seq_group_metadata.is_prompt for seq_group_metadata in seq_group_metadata_list)
+        if is_prompt:
+            return self._prepare_prompt(seq_group_metadata_list)
+        else:
+            return self._prepare_decode(seq_group_metadata_list)
+    
+    def _prepare_prompt(
+        self, 
+        seq_group_metadata_list: List[SequenceGroupMetadata]
+    ) -> Tuple[torch.Tensor, torch.Tensor, AttentionMetadata]:
+        assert len(seq_group_metadata_list) > 0
+        seq_groups: List[Tuple[List[int], SamplerParams]] = []
+        input_tokens: List[int] = []
+        input_postions: List[int] = []
+        slot_mappings: List[int] = []
+        lora_requests: Set[LoRARequest] = set()
+        lora_index_mapping: List[int] = []
+        lora_prompt_mapping: List[int] = []
+
+        # Add prompt tokens.
+        context_lens: List[int] = []
+        prompt_lens: List[int] = []
+        subquery_lens: List[int] = []
+        prefix_block_tables: List[List[int]] = []
+        for seq_group_metadata in seq_group_metadata_list:
+            assert seq_group_metadata.is_prompt
+            seq_ids = list(seq_group_metadata.seq_data.keys())
+            seq_groups.append((seq_ids, seq_group_metadata.sampling_params))
+            
+            # Use any sequence in the group.
+            seq_id = seq_ids[0]
+            seq_data = seq_group_metadata.seq_data[seq_id]
+            computed_block_nums = seq_group_metadata.computed_block_nums
+            computed_len = seq_data.get_num_computed_tokens()
+            token_chunk_size = seq_group_metadata.token_chunk_size
+
+            #NOTE: we should use get_len hrer, because in case of preemption.
+            # It contains ouput tokens.
+            prefill_len = min(seq_data.get_len(), computed_len + token_chunk_size)
+            prompt_tokens = seq_data.get_token_ids()[computed_len:prefill_len]
+            prompt_len = len(prompt_tokens)
+            prompt_lens.append(prompt_len)
+
+            # Roght now, the prefill_len is always same as the lenth of sequence.
+            # However, onece chunked prefill is introduced, this assumption can 
+            # be changed.
+            assert prefill_len == seq_data.get_len()
+            prompt_lens.append(prompt_len)
+            
+            if (computed_block_nums is not None and len(computed_block_nums) > 0
+                    and self.sliding_window is None):
+                # Prefix prefill is not supported with sliding window.
+                computed_len = len(computed_block_nums) * self.block_size
+                prompt_tokens = prompt_tokens[computed_len:]
+                prefix_block_tables.append(computed_block_nums)
+            else:
+                prefix_block_tables.append([])
+                # Right now, prefill start is always 0.
+                assert computed_len == 0
+
+            # Actual prompt lens.
+            context_lens.append(computed_len)
+            subquery_lens.append(prompt_len - computed_len)
+
+            input_tokens.extend(prompt_tokens)
+            #NOTE: here we assume that the first token in the prompt
+            # is always the first token in the sequence.
+            input_postions.extend(list(range(computed_len, prefill_len)));
+            
+            lora_id = seq_group_metadata.get_lora_id()
+            if lora_id > 0:
+                assert seq_group_metadata.lora_request is not None
+                lora_requests.add(seq_group_metadata.lora_request)
+
+            lora_index_mapping += [lora_id] * (prompt_len - computed_len)
+            lora_prompt_mapping.extend([lora_id] * (prompt_len - computed_len if seq_group_metadata.sampling_params.prompt_logprobs else 1))
+
+            if seq_group_metadata.block_tables is None:
+                # During memory profiling, the block table are not initialized
+                # yet. In this case, we just use a dummy slot mapping.
+                slot_mappings.extend([0] * prompt_len)
+                continue
+            
+            block_table = seq_group_metadata.block_tables[seq_id]
+            for i in range(prompt_len):
+                block_idx = block_table[i // self.block_size]
+                block_offset = i % self.block_size
+                slot = block_idx * self.block_size + block_offset
+                slot_mappings.append(slot)
+
+
+        # Optimization: Pad the input length to be a alignment of 8.
+        # This is requried for utilizing the Tensor Cores in NVIDIA GPUs.
+        input_tokens = self._pad_to_aligment(input_tokens, alignment=8)
+        input_postions = self._pad_to_aligment(input_postions, alignment=8)
+
+        device = next(self.model.parameters()).device
+        input_tensor = torch.tensor(input_tokens, dtype=torch.long, device=device)
+        position_tensor = torch.tensor(input_postions, dtype=torch.long, device=device)
+
+        is_prompt = any(seq_group_metadata.is_prompt for seq_group_metadata in seq_group_metadata_list)
+        max_context_len = max(context_lens, default=0)
+        max_prompt_len = max(prompt_lens, default=0)
+        num_prompt_tokens = len(input_tokens)
+        attn_metadata = self.attn_backend.make_metadata(
+            is_prompt=is_prompt,
+            slot_mapping=None,
+            prompt_lens=prompt_lens,
+            prompt_lens_tensor=None,
+            num_prompt_tokens=num_prompt_tokens,
+            num_generation_tokens=0,
+            max_subquery_len=None,
+            max_context_len=max_context_len,
+            max_prompt_len=max_prompt_len,
+            subquery_start_loc=None,
+            seq_start_loc=None,
+            context_lens=context_lens,
+            block_tables=None,
+            use_cuda_graph=False,
+            kv_cache_dtype="auto",
+        )
+
+        return (input_tensor, position_tensor, attn_metadata)
+
+    def _prepare_decode(
+        self,
+        seq_group_metadata_list: List[SequenceGroupMetadata]
+    ) -> Tuple[torch.Tensor, torch.Tensor, AttentionMetadata]:
+        pass
 
     @torch.inference_mode()
     def profile_num_available_blocks(
@@ -57,7 +195,7 @@ class Worker:
             seq_len = (max_num_batched_tokens // max_num_seqs + (group_id < max_num_batched_tokens % max_num_seqs))
             seq_data = SequenceData(prompt_token_ids=[0] * seq_len)
             seq = SequenceGroupMetadata(
-                reqeust_id=str(group_id),
+                request_id=str(group_id),
                 is_prompt=True,
                 seq_data={group_id: seq_data},
                 sampling_params=sample_params,
@@ -87,115 +225,6 @@ class Worker:
         # affected by the model initialization and profiling.
         self.set_random_seed(0)
         return num_gpu_blocks, num_cpu_blocks
-
-
-    def _prepare_inputs(
-        self, 
-        seq_group_metadata_list: List[SequenceGroupMetadata]
-    ) -> Tuple[torch.Tensor, torch.Tensor, AttentionMetadata]:
-        seq_groups: List[Tuple[List[int], SamplerParams]] = []
-        input_tokens: List[int] = []
-        input_postions: List[int] = []
-        slot_mappings: List[int] = []
-
-        # Add prompt tokens.
-        prompt_lens: List[int] = []
-        for seq_group_metadata in seq_group_metadata_list:
-            if not seq_group_metadata.is_prompt:
-                continue
-            seq_ids = list(seq_group_metadata.seq_data.keys())
-            seq_groups.append((seq_ids, seq_group_metadata.sampling_params))
-            
-            # Use any sequence in the group.
-            seq_id = seq_ids[0]
-            seq_data = seq_group_metadata.seq_data[seq_id]
-            prompt_tokens = seq_data.get_token_ids()
-            prompt_len = len(prompt_tokens)
-            prompt_lens.append(prompt_len)
-
-            input_tokens.extend(prompt_tokens)
-            #NOTE: here we assume that the first token in the prompt
-            # is always the first token in the sequence.
-            input_postions.extend(range(len(prompt_tokens)));
-
-            if seq_group_metadata.block_tables is None:
-                # During memory profiling, the block table are not initialized
-                # yet. In this case, we just use a dummy slot mapping.
-                slot_mappings.extend([0] * prompt_len)
-                continue
-            
-            block_table = seq_group_metadata.block_tables[seq_id]
-            for i in range(prompt_len):
-                block_idx = block_table[i // self.block_size]
-                block_offset = i % self.block_size
-                slot = block_idx * self.block_size + block_offset
-                slot_mappings.append(slot)
-
-        # Add generation tokens.
-        max_context_len = 0
-        max_num_blocks_per_seq = 0
-        context_lens: List[int] = []
-        generation_block_tables: List[List[int]] = []
-        for seq_group_metadata in seq_group_metadata_list:
-            if seq_group_metadata.is_prompt:
-                continue
-
-            seq_ids = list(seq_group_metadata.seq_data.keys())
-            sampling_params = seq_group_metadata.sampling_params
-            seq_groups.append((seq_ids, sampling_params))
-
-            for seq_id in seq_ids:
-                seq_data = seq_group_metadata.seq_data[seq_id]
-                generation_token = seq_data.get_last_token_id()
-                input_tokens.append(generation_token)
-
-                context_len = seq_data.get_len()
-                position = context_len - 1
-                input_postions.append(position)
-                
-                assert seq_group_metadata.block_tables is not None
-                block_table = seq_group_metadata.block_tables[seq_id]
-                generation_block_tables.append(block_table)
-
-                max_context_len = max(max_context_len, context_len)
-                max_num_blocks_per_seq = max(max_num_blocks_per_seq, len(block_table))
-                context_lens.append(context_len)
-
-                block_idx = block_table[position // self.block_size]
-                block_offset = position % self.block_size
-                slot = block_idx * self.block_size + block_offset
-                slot_mappings.append(slot)
-
-        # Optimization: Pad the input length to be a alignment of 8.
-        # This is requried for utilizing the Tensor Cores in NVIDIA GPUs.
-        input_tokens = self._pad_to_aligment(input_tokens, alignment=8)
-        input_postions = self._pad_to_aligment(input_postions, alignment=8)
-
-        device = next(self.model.parameters()).device
-        input_tensor = torch.tensor(input_tokens, dtype=torch.long, device=device)
-        position_tensor = torch.tensor(input_postions, dtype=torch.long, device=device)
-
-        is_prompt = any(seq_group_metadata.is_prompt for seq_group_metadata in seq_group_metadata_list)
-        attn_metadata = self.attn_backend.make_metadata(
-            is_prompt=is_prompt,
-            slot_mapping=None,
-            prompt_lens=None,
-            prompt_lens_tensor=None,
-            num_prompt_tokens=0,
-            num_generation_tokens=len(input_tokens),
-            max_subquery_len=None,
-            max_context_len=max_context_len,
-            max_prompt_len=None,
-            subquery_start_loc=None,
-            seq_start_loc=None,
-            context_lens=context_lens,
-            block_tables=None,
-            use_cuda_graph=False,
-            kv_cache_dtype="auto",
-        )
-
-        return (input_tensor, position_tensor, attn_metadata)
-
     
     @torch.inference_mode()
     def execute_model(

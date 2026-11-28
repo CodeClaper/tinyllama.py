@@ -1,6 +1,9 @@
 
 
 
+from typing import Optional
+
+
 class SamplerParams:
     """Sample paramaters for text generation.
     Args:
@@ -31,7 +34,9 @@ class SamplerParams:
         ignore_eos: Whether to ignore the EOS token and continue generating
             tokens after the EOS token is generated.
         max_tokens: Maximum number of tokens to generate per output sequence.
+        min_tokens: Minimum number of tokens to generate per output sequence.
         logprobs: Number of log probabilities to return per output token.
+        prompt_logprobs: Number of log probabilities to return per prompt token.
     """
 
     def __init__(
@@ -47,6 +52,9 @@ class SamplerParams:
         stop: str | list[str] = [],
         ignore_eos: bool = False,
         max_tokens: int = 16,
+        min_tokens: int = 0,
+        logprobs: Optional[int] = None,
+        prompt_logprobs: Optional[int] = None,
     ) -> None:
         self.n = n
         self.best_of = best_of if best_of is not None else n
@@ -59,6 +67,9 @@ class SamplerParams:
         self.stop = [stop] if isinstance(stop, str) else list(stop) if stop is not None else []
         self.ignore_eos = ignore_eos
         self.max_tokens = max_tokens
+        self.min_tokens = min_tokens
+        self.logprobs = logprobs
+        self.prompt_logprobs = prompt_logprobs
         # Check arguements valid.
         self._check_args()
 

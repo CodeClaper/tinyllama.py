@@ -1,3 +1,5 @@
+from typing import Optional
+
 import torch
 
 from loguru import logger
@@ -112,6 +114,18 @@ class ModelConfig:
 
         # Multi-head attention: one key/value head per query head.
         return self.get_num_heads()
+
+    def get_sliding_window(self) -> Optional[int]:
+        """Get the sliding window size or None if disabled."""
+        
+        # Some models, like Qwen2, Qwen1.5, use `use_sliding_window` in addition
+        # to sliding window size. We check if that filed is present.
+        text_config = getattr(self.hf_config, "text_config", self.hf_config)
+        if (hasattr(text_config, "use_sliding_window")
+                and not text_config.use_sliding_window):
+            return None
+        return getattr(text_config, "sliding_window", None)
+
 
 class CacheConfig:
     """

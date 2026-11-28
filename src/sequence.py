@@ -3,6 +3,7 @@ import copy
 
 from typing import Dict, List, Optional
 from src.core.block import LogicTokenBlock
+from src.lora.request import LoRARequest
 from src.sampler_params import SamplerParams
 
 
@@ -45,6 +46,8 @@ class SequenceData:
         self.prompt_token_ids = prompt_token_ids
         self.output_token_ids: List[int] = []
         self.cumulative_logprob = 0.0
+        # The number of tokens that are computed.
+        self.num_computed_tokens = 0
 
     def append_token_id(
         self, 
@@ -67,6 +70,23 @@ class SequenceData:
         if not self.output_token_ids:
             return self.prompt_token_ids[-1]
         return self.output_token_ids[-1]
+
+    def get_num_computed_tokens(self) -> int:
+        """Return the number of prefill tokens that are already computed."""
+        return self.num_computed_tokens
+
+    def update_num_computed_tokens(self, num_new_computed_tokens: int) -> int:
+        """Update number of tokens computd so far."""
+        self.num_computed_tokens += num_new_computed_tokens
+        return self.num_computed_tokens
+
+    def reset_num_computed_tokens(self) -> None:
+        """Reset the number of computed tokens from this Sequence."""
+        self.num_computed_tokens = 0
+
+    def get_num_uncomputed_tokens(self) -> int:
+        """Return the number of prefill tokens that are not computed."""
+        return self.get_len() - self.get_num_computed_tokens()
 
 
 class Sequence:
@@ -153,12 +173,12 @@ class SequenceGroup:
 
     def __init__(
         self,
-        reqeust_id: str,
+        request_id: str,
         seqs: List[Sequence],
         sampling_params: SamplerParams,
         arrival_time: float,
     ) -> None:
-        self.reqeust_id = reqeust_id
+        self.request_id = request_id
         self.seqs = seqs
         self.sampling_params = sampling_params
         self.arrival_time = arrival_time
@@ -188,20 +208,46 @@ class SequenceGroup:
         return all(seq.is_finished() for seq in self.seqs)
 
 class SequenceGroupMetadata:
+    """
+    Metadata for a sequence group. Used to create AttentionMetadata.
+
+    Args:
+        request_id: The ID of the request.
+        is_prompt: If the request is at prompt stage.
+        seq_data: The sequence data.
+        sampling_params: The sampling parameters used to generate the output.
+        block_tables: The block tables. (Seq id -> list of physical block number)
+        token_chunk_size: The number of tokens to be processed. None if chunking is not required.
+        lora_request: LoRA request.
+    """
 
     def __init__(
         self,
-        reqeust_id: str,
+        request_id: str,
         is_prompt: bool,
         seq_data: Dict[int, SequenceData],
         sampling_params: SamplerParams,
-        block_tables: Optional[Dict[int, List[int]]] # Seq id -> list of physical block number.
+        block_tables: Optional[Dict[int, List[int]]], # Seq id -> list of physical block number.
+        token_chunk_size: Optional[int] = None,
+        lora_request: Optional[LoRARequest] = None,
+        computed_block_nums: Optional[List[int]] = None,
     ) -> None:
-        self.reqeust_id = reqeust_id
+        self.request_id = request_id
         self.is_prompt = is_prompt
         self.seq_data = seq_data
         self.sampling_params = sampling_params
         self.block_tables = block_tables
+        self.token_chunk_size = token_chunk_size
+        self.lora_request = lora_request
+        self.computed_block_nums = computed_block_nums
+
+
+    def get_lora_id(self) -> int:
+        return (
+            self.lora_request.lora_id
+            if self.lora_request
+            else 0
+        )
 
 
 class SequenceOutputs:

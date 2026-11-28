@@ -15,8 +15,8 @@ class XFormersAttentionMetadata(AttentionMetadata, PagedAttentionMetadata):
     prompt_lens_tensor: Optional[torch.Tensor]
     num_prompt_tokens: int
     num_generation_tokens: int
-    max_subquery_len: Optional[int]
-    max_prompt_len: Optional[int]
+    max_subquery_len: int
+    max_prompt_len: int
     subquery_start_loc: Optional[torch.Tensor]
     seq_start_loc: Optional[torch.Tensor]
     use_cuda_graph: bool

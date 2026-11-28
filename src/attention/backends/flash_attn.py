@@ -27,8 +27,8 @@ class FlashAttentionMetadata(AttentionMetadata, PagedAttentionMetadata):
     prompt_lens_tensor: Optional[torch.Tensor]
     num_prompt_tokens: int
     num_generation_tokens: int
-    max_subquery_len: Optional[int]
-    max_prompt_len: Optional[int]
+    max_subquery_len: int
+    max_prompt_len: int
     subquery_start_loc: Optional[torch.Tensor]
     seq_start_loc: Optional[torch.Tensor]
     use_cuda_graph: bool
@@ -96,7 +96,7 @@ class FlashAttentionImpl(AttentionImpl):
             PagedAttention.write_to_paged_cache(key, value, key_cache, value_cache, attn_metadata.slot_mapping, attn_metadata.kv_cache_dtype)
         
         if attn_metadata.is_prompt:
-            if key_cache is None or attn_metadata.block_tables.numel() == 0:
+            if key_cache is None or attn_metadata.block_tables  is None or attn_metadata.block_tables.numel() == 0:
                 try:
                     from flash_attn import flash_attn_varlen_func
                 except ImportError:

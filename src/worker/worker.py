@@ -190,7 +190,86 @@ class Worker:
         self,
         seq_group_metadata_list: List[SequenceGroupMetadata]
     ) -> Tuple[torch.Tensor, torch.Tensor, AttentionMetadata]:
-        pass
+        assert len(seq_group_metadata_list) > 0
+        input_tokens: List[int] = []
+        input_postions: List[int] = []
+        slot_mappings: List[int] = []
+        context_lens: List[int] = []
+        block_tables: List[List[int]] = []
+        lora_requests: Set[LoRARequest] = set()
+        lora_index_mapping: List[int] = []
+        lora_prompt_mapping: List[int] = []
+
+        for seq_group_metadata in seq_group_metadata_list:
+            assert not seq_group_metadata.is_prompt
+            seq_ids = list(seq_group_metadata.seq_data.keys())
+            
+            lora_id = seq_group_metadata.get_lora_id()
+            if lora_id > 0:
+                assert seq_group_metadata.lora_request is not None
+                lora_requests.add(seq_group_metadata.lora_request)
+            
+            for seq_id in seq_ids:
+                seq_data = seq_group_metadata.seq_data[seq_id]
+                generate_token = seq_data.get_last_token_id()
+                input_tokens.append(generate_token)
+
+                seq_len = seq_data.get_len()
+                postion = seq_len - 1
+                input_postions.append(postion)
+
+                context_len = seq_len if self.sliding_window is None else min(seq_len, self.sliding_window)
+                context_lens.append(context_len)
+                
+                assert seq_group_metadata.block_tables is not None 
+                block_table = seq_group_metadata.block_tables[seq_id]
+                block_idx = block_table[postion // self.block_size]
+                block_offset = postion % self.block_size
+                slot = block_idx * self.block_size + block_offset
+                slot_mappings.append(slot)
+                lora_index_mapping.append(lora_id)
+                lora_prompt_mapping.append(lora_id)
+
+                if self.sliding_window is not None:
+                    sliding_window_blocks = self.sliding_window // self.block_size
+                    block_table = block_table[-sliding_window_blocks:]
+                block_tables.append(block_table)
+
+        max_context_len = max(context_lens)
+        max_block_table_len = max(len(block_table) for block_table in block_tables)
+        block_tables_tensor = self._make_tensor_with_pad(
+            x=block_tables,
+            max_len=max_block_table_len,
+            pad=0,
+            dtype=torch.int,
+            device=self.device,
+        )
+
+        # Optimization: Pad the input length to be a alignment of 8.
+        # This is requried for utilizing the Tensor Cores in NVIDIA GPUs.
+        input_tokens = self._pad_to_aligment(input_tokens, alignment=8)
+        input_postions = self._pad_to_aligment(input_postions, alignment=8)
+
+        input_tensor = torch.tensor(input_tokens, dtype=torch.long, device=self.device)
+        position_tensor = torch.tensor(input_postions, dtype=torch.long, device=self.device)
+        attn_metadata = self.attn_backend.make_metadata(
+            is_prompt=False,
+            slot_mapping=slot_mappings,
+            prompt_lens=None,
+            prompt_lens_tensor=None,
+            num_prompt_tokens=0,
+            num_generation_tokens=len(input_tokens),
+            max_subquery_len=None,
+            max_context_len=max_context_len,
+            max_prompt_len=None,
+            subquery_start_loc=None,
+            seq_start_loc=None,
+            context_lens=context_lens,
+            block_tables=block_tables_tensor,
+            use_cuda_graph=False,
+            kv_cache_dtype="auto",
+        )
+        return (input_tensor, position_tensor, attn_metadata)
 
     @torch.inference_mode()
     def profile_num_available_blocks(

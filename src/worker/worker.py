@@ -125,11 +125,22 @@ class Worker:
             if seq_group_metadata.block_tables is None:
                 # During memory profiling, the block table are not initialized
                 # yet. In this case, we just use a dummy slot mapping.
-                slot_mappings.extend([0] * prompt_len)
+                slot_mappings.extend([-1] * prompt_len)
                 continue
             
             block_table = seq_group_metadata.block_tables[seq_id]
+            start_idx = 0
+            if self.sliding_window is not None:
+                assert computed_len == 0, (
+                    "Prefix caching is currently not supported with "
+                    "sliding window attention")
+                start_idx = max(0, prompt_len - self.sliding_window)
+
             for i in range(prompt_len):
+                if i < start_idx:
+                    slot_mappings.append(-1)
+                    continue
+
                 block_idx = block_table[i // self.block_size]
                 block_offset = i % self.block_size
                 slot = block_idx * self.block_size + block_offset

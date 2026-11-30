@@ -1,5 +1,6 @@
 import argparse
 import json
+import os
 from http import HTTPStatus
 from logging import INFO
 from time import time
@@ -116,6 +117,7 @@ async def create_completion(raw_request: Request):
                     for output in request_output.outputs
                 )
     except Exception as exc:  # noqa: BLE001
+        logger.exception(f"Failed to generate completion for request {request_id}.")
         return create_error_response(
             HTTPStatus.INTERNAL_SERVER_ERROR,
             f"Failed to generate completion: {exc}",

@@ -1,6 +1,7 @@
 import argparse
 import json
 from http import HTTPStatus
+from time import time
 
 import fastapi
 import uvicorn
@@ -13,6 +14,8 @@ from src.config import CacheConfig, ModelConfig, SchedulerConfig
 from src.defs import CompletionRequest, ErrorResponse
 from src.engine.engine import Engine
 from src.logger import setup_logging
+from src.sampler_params import SamplerParams
+from src.utils import random_uuid
 
 app = fastapi.FastAPI()
 
@@ -58,6 +61,28 @@ async def create_completion(raw_request: Request):
     """Completeion API similar to OpenAI's API. """
     try:
         request = CompletionRequest(**await raw_request.json())
+        model_name = request.model
+        error_check_ret = engine.check_model_supported(model_name)
+        if error_check_ret is not None:
+            return create_error_response(HTTPStatus.NOT_FOUND, error_check_ret)
+        request_id = f"cmpl-{random_uuid()}"
+        prompt = request.prompt
+        create_time = int(time())
+        samping_params = SamplerParams(
+            n=request.n,
+            best_of=request.best_of,
+            presence_penalty=request.presence_penalty,
+            frequency_penalty=request.frequency_penalty,
+            temperature=request.temperature,
+            top_p=request.top_p,
+            top_k=request.top_k,
+            stop=request.stop,
+            ignore_eos=request.ignore_eos,
+            max_tokens=request.max_tokens,
+            logprobs=request.logprobs,
+            use_beam_search=request.use_beam_search,
+        )
+
     except (json.JSONDecodeError, ValidationError) as exc:
         return create_error_response(HTTPStatus.BAD_REQUEST, f"Invalid request: {exc}")
     return create_error_response(HTTPStatus.INTERNAL_SERVER_ERROR, "Not support now.")

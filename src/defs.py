@@ -13,23 +13,23 @@ class CompletionRequest(BaseModel):
     model: str
     prompt: str
     suffix: str | None = None
-    max_tokens: int | None = 16
-    temperature: float | None = 1.0
-    top_p: float | None = 1.0
-    n: int | None = 1
-    stream: bool | None = False
+    max_tokens: int = 16
+    temperature: float = 1.0
+    top_p: float = 1.0
+    n: int = 1
+    stream: bool = False
     logprobs: int | None = None
     echo: bool | None = False
-    stop: str | list[str] | None = Field(default_factory=list)
-    presence_penalty: float | None = 0.0
-    frequency_penalty: float | None = 0.0
+    stop: str | list[str] = Field(default_factory=list)
+    presence_penalty: float = 0.0
+    frequency_penalty: float = 0.0
     best_of: int | None = None
     logit_bias: dict[str, float] | None = None
     user: str | None = None
     # Additional parameters supported by vLLM
-    top_k: int | None = -1
-    ignore_eos: bool | None = False
-    use_beam_search: bool | None = False
+    top_k: int = -1
+    ignore_eos: bool = False
+    use_beam_search: bool = False
 
 class CompletionOuput:
     """The output data of one completion ouput of a request."""

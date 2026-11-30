@@ -64,6 +64,12 @@ class Engine:
         for worker in self.workers:
             worker.cache_engine.initialize()
 
+    def check_model_supported(self, want_model: str) -> Optional[str]:
+        """Check if model is supported"""
+        if want_model == self.model_config.model:
+            return None
+        return f"The model `{want_model}` does not exist."
+
     def add_request(
         self,
         request_id: str,

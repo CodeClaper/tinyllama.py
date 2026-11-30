@@ -3,8 +3,6 @@ import random
 import numpy as np
 
 from typing import Dict, List, Optional, Tuple, Set, Union
-
-from torch._C import dtype
 from transformers.models.emu3.image_processing_emu3 import smart_resize
 from src.attention.backends.abstract import AttentionMetadata
 from src.attention.selector import get_attn_backend

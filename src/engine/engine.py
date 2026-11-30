@@ -6,6 +6,7 @@ from loguru import logger
 from src.config import CacheConfig, ModelConfig, SchedulerConfig
 from src.core.scheduler import Scheduler
 from src.defs import RequestOutput
+from src.lora.request import LoRARequest
 from src.model_executor.model_loader import detokenize_incrementally, load_hf_tokenizer
 from src.sampler_params import SamplerParams
 from src.worker.worker import Worker
@@ -69,6 +70,27 @@ class Engine:
         if want_model == self.model_config.model:
             return None
         return f"The model `{want_model}` does not exist."
+    
+    def generate(
+        self,
+        prompt: Optional[str],
+        sampling_params: SamplerParams,
+        request_id: str,
+        prompt_token_ids: Optional[List[int]] = None,
+        lora_request: Optional[LoRARequest] = None,
+    ) -> None:
+        arrival_time = time.time()
+        try:
+            self.add_request(
+                request_id=request_id,
+                prompt=prompt,
+                sampling_params=sampling_params,
+                prompt_token_ids=prompt_token_ids,
+                arrival_time=arrival_time
+            )
+        except Exception as e:
+            self.abort(request_id=request_id)
+            raise e
 
     def add_request(
         self,
@@ -100,6 +122,16 @@ class Engine:
 
         seq_group = SequenceGroup(request_id, seqs, sampling_params, arrival_time)
         self.schduler.add_seq_group(seq_group)
+
+
+    def abort(self, request_id: str) -> None:
+        """
+        Abort a request.
+
+        Abort s submitted request. If the request is fnished or not fount, 
+        this method will be a no-op.
+        """
+
     
     def step(self) -> List[RequestOutput]:
         """

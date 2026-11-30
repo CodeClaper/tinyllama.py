@@ -74,7 +74,7 @@ curl http://localhost:8080/v1/completions \
   }'
 ```
 
-> **Note:** The completion endpoint is not yet implemented and currently returns an error response.
+> **Note:** Streaming responses are not supported yet. Set `"stream": false` (the default) to receive a single JSON response.
 
 ## Project Structure
 
@@ -100,7 +100,7 @@ curl http://localhost:8080/v1/completions \
 
 ## Roadmap
 
-- [ ] Implement `/v1/completions` inference
+- [x] Implement `/v1/completions` inference
 - [ ] Implement `/v1/chat/completions`
 - [ ] Streaming responses
 - [ ] Complete weight loading for all supported model backends

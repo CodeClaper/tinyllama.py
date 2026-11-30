@@ -1,9 +1,11 @@
 import argparse
 import json
 from http import HTTPStatus
+from logging import INFO
 from time import time
 
 import fastapi
+from loguru import logger
 import uvicorn
 from fastapi import Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -58,17 +60,25 @@ async def get_available_models():
 
 @app.post("/v1/completions")
 async def create_completion(raw_request: Request):
-    """Completeion API similar to OpenAI's API. """
+    """Completion API similar to OpenAI's API. """
     try:
         request = CompletionRequest(**await raw_request.json())
-        model_name = request.model
-        error_check_ret = engine.check_model_supported(model_name)
-        if error_check_ret is not None:
-            return create_error_response(HTTPStatus.NOT_FOUND, error_check_ret)
-        request_id = f"cmpl-{random_uuid()}"
-        prompt = request.prompt
-        create_time = int(time())
-        samping_params = SamplerParams(
+    except (json.JSONDecodeError, ValidationError) as exc:
+        return create_error_response(HTTPStatus.BAD_REQUEST, f"Invalid request: {exc}")
+
+    model_name = request.model
+    error_check_ret = engine.check_model_supported(model_name)
+    if error_check_ret is not None:
+        return create_error_response(HTTPStatus.NOT_FOUND, error_check_ret)
+
+    if request.stream:
+        return create_error_response(HTTPStatus.BAD_REQUEST, "Streaming is not supported yet.")
+
+    request_id = f"cmpl-{random_uuid()}"
+    prompt = request.prompt
+    create_time = int(time())
+    try:
+        sampling_params = SamplerParams(
             n=request.n,
             best_of=request.best_of,
             presence_penalty=request.presence_penalty,
@@ -82,10 +92,66 @@ async def create_completion(raw_request: Request):
             logprobs=request.logprobs,
             use_beam_search=request.use_beam_search,
         )
-
-    except (json.JSONDecodeError, ValidationError) as exc:
+    except ValueError as exc:
         return create_error_response(HTTPStatus.BAD_REQUEST, f"Invalid request: {exc}")
-    return create_error_response(HTTPStatus.INTERNAL_SERVER_ERROR, "Not support now.")
+
+    try:
+        engine.generate(
+            prompt=prompt,
+            sampling_params=sampling_params,
+            request_id=request_id,
+        )
+
+        # The engine processes requests one step at a time. Keep stepping until
+        # the request shows up in the outputs and all of its sequences finish.
+        final_output = None
+        finished = False
+        while not finished:
+            for request_output in engine.step():
+                if request_output.request_id != request_id:
+                    continue
+                final_output = request_output
+                finished = all(
+                    output.finish_reason is not None
+                    for output in request_output.outputs
+                )
+    except Exception as exc:  # noqa: BLE001
+        return create_error_response(
+            HTTPStatus.INTERNAL_SERVER_ERROR,
+            f"Failed to generate completion: {exc}",
+        )
+
+    if final_output is None:
+        return create_error_response(
+            HTTPStatus.INTERNAL_SERVER_ERROR,
+            "Failed to generate completion.",
+        )
+
+    choices = []
+    completion_tokens = 0
+    for output in final_output.outputs:
+        text = prompt + output.text if request.echo else output.text
+        completion_tokens += len(output.token_ids)
+        choices.append({
+            "text": text,
+            "index": output.index,
+            "logprobs": None,
+            "finish_reason": output.finish_reason,
+        })
+
+    prompt_tokens = len(final_output.prompt_token_ids)
+    return JSONResponse(content={
+        "id": request_id,
+        "object": "text_completion",
+        "created": create_time,
+        "model": model_name,
+        "choices": choices,
+        "usage": {
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "total_tokens": prompt_tokens + completion_tokens,
+        },
+    })
 
 if __name__ == "__main__":
     setup_logging()
@@ -119,5 +185,6 @@ if __name__ == "__main__":
         cache_config=cache_config,
         scheduler_config=scheduler_config,
     )
+    logger.info(f"Running model: {model_config.model}")
     uvicorn.run(app=app, host=args.host, port=args.port, log_level="info", log_config=None, timeout_keep_alive=10)
 

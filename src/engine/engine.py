@@ -145,8 +145,8 @@ class Engine:
         
         # Do schedules.
         seq_group_metadata_list, schdule_results = self.schduler.schedule()
-        if (seq_group_metadata_list) and schdule_results.is_empty():
-            ## Nothing to do.
+        if not seq_group_metadata_list and schdule_results.is_empty():
+            # Nothing to do.
             return []
         
         # Execute the model.

@@ -240,7 +240,12 @@ class SequenceGroupMetadata:
         self.token_chunk_size = token_chunk_size
         self.lora_request = lora_request
         self.computed_block_nums = computed_block_nums
-
+        if self.token_chunk_size is None:
+            self.token_chunk_size = (
+                list(self.seq_data.values())[0].get_len()
+                if self.is_prompt
+                else 1
+            )
 
     def get_lora_id(self) -> int:
         return (
@@ -248,6 +253,10 @@ class SequenceGroupMetadata:
             if self.lora_request
             else 0
         )
+
+    def get_token_chunk_size(self) -> int: 
+        assert self.token_chunk_size is not None
+        return self.token_chunk_size
 
 
 class SequenceOutputs:

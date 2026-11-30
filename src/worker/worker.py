@@ -2,8 +2,9 @@ import torch
 import random
 import numpy as np
 
-from typing import Dict, List, Tuple, Set
+from typing import Dict, List, Optional, Tuple, Set, Union
 
+from torch._C import dtype
 from transformers.models.emu3.image_processing_emu3 import smart_resize
 from src.attention.backends.abstract import AttentionMetadata
 from src.attention.selector import get_attn_backend
@@ -38,6 +39,7 @@ class Worker:
             else torch.get_default_dtype()
         )
         self.sliding_window = model_config.get_sliding_window()
+        self.device = next(self.model.parameters()).device
 
     def _prepare_inputs(
         self, 
@@ -77,7 +79,7 @@ class Worker:
             seq_data = seq_group_metadata.seq_data[seq_id]
             computed_block_nums = seq_group_metadata.computed_block_nums
             computed_len = seq_data.get_num_computed_tokens()
-            token_chunk_size = seq_group_metadata.token_chunk_size
+            token_chunk_size = seq_group_metadata.get_token_chunk_size()
 
             #NOTE: we should use get_len hrer, because in case of preemption.
             # It contains ouput tokens.
@@ -92,8 +94,10 @@ class Worker:
             assert prefill_len == seq_data.get_len()
             prompt_lens.append(prompt_len)
             
-            if (computed_block_nums is not None and len(computed_block_nums) > 0
-                    and self.sliding_window is None):
+            if (computed_block_nums is not None 
+                and len(computed_block_nums) > 0
+                and self.sliding_window is None
+            ):
                 # Prefix prefill is not supported with sliding window.
                 computed_len = len(computed_block_nums) * self.block_size
                 prompt_tokens = prompt_tokens[computed_len:]
@@ -132,35 +136,50 @@ class Worker:
                 block_offset = i % self.block_size
                 slot = block_idx * self.block_size + block_offset
                 slot_mappings.append(slot)
-
+        
+        max_prompt_block_table_len = max(len(t) for t in prefix_block_tables)
+        block_tables = self._make_tensor_with_pad(
+            x=prefix_block_tables,
+            max_len=max_prompt_block_table_len,
+            pad=0,
+            dtype=torch.int,
+            device=self.device
+        )
 
         # Optimization: Pad the input length to be a alignment of 8.
         # This is requried for utilizing the Tensor Cores in NVIDIA GPUs.
         input_tokens = self._pad_to_aligment(input_tokens, alignment=8)
         input_postions = self._pad_to_aligment(input_postions, alignment=8)
 
-        device = next(self.model.parameters()).device
-        input_tensor = torch.tensor(input_tokens, dtype=torch.long, device=device)
-        position_tensor = torch.tensor(input_postions, dtype=torch.long, device=device)
+        input_tensor = torch.tensor(input_tokens, dtype=torch.long, device=self.device)
+        position_tensor = torch.tensor(input_postions, dtype=torch.long, device=self.device)
 
-        is_prompt = any(seq_group_metadata.is_prompt for seq_group_metadata in seq_group_metadata_list)
-        max_context_len = max(context_lens, default=0)
         max_prompt_len = max(prompt_lens, default=0)
+        max_subquery_len = max(subquery_lens)
+        assert max_subquery_len > 0
         num_prompt_tokens = len(input_tokens)
+
+        prompt_lens_tensor = torch.tensor(prompt_lens, dtype=torch.long, device=self.device)
+        seq_start_loc = torch.zeros(prompt_lens_tensor.shape[0] + 1, dtype=torch.int32, device=self.device)
+        subquery_lens_tensor = torch.tensor(subquery_lens, dtype=torch.long, device=self.device)
+        subquery_start_loc = torch.zeros(subquery_lens_tensor.shape[0] + 1, dtype=torch.int32, device=self.device)
+        torch.cumsum(prompt_lens_tensor, dim=0, dtype=seq_start_loc.dtype, out=seq_start_loc[1:])
+        torch.cumsum(subquery_lens_tensor, dim=0, dtype=subquery_start_loc.dtype, out=subquery_start_loc[1:])
+
         attn_metadata = self.attn_backend.make_metadata(
-            is_prompt=is_prompt,
-            slot_mapping=None,
+            is_prompt=True,
+            slot_mapping=slot_mappings,
             prompt_lens=prompt_lens,
-            prompt_lens_tensor=None,
+            prompt_lens_tensor=prompt_lens_tensor,
             num_prompt_tokens=num_prompt_tokens,
             num_generation_tokens=0,
-            max_subquery_len=None,
-            max_context_len=max_context_len,
+            max_subquery_len=max_subquery_len,
+            max_context_len=None,
             max_prompt_len=max_prompt_len,
-            subquery_start_loc=None,
-            seq_start_loc=None,
+            subquery_start_loc=subquery_start_loc,
+            seq_start_loc=seq_start_loc,
             context_lens=context_lens,
-            block_tables=None,
+            block_tables=block_tables,
             use_cuda_graph=False,
             kv_cache_dtype="auto",
         )
@@ -269,4 +288,26 @@ class Worker:
     def _pad_to_aligment(self, x: List[int], alignment: int) -> List[int]:
         pad = ((-len(x)) % alignment)
         return x + [0] * pad
+
+    def _pad_to_max_length(
+        self,
+        x: List[int],
+        max_len: int,
+        pad: int,
+    ) -> List[int]:
+        assert len(x) <= max_len
+        return x + [pad] * (max_len - len(x))
+    
+    def _make_tensor_with_pad(
+        self, 
+        x: List[List[int]], 
+        max_len: int,
+        pad: int, 
+        dtype: torch.dtype, 
+        device: Optional[Union[str, torch.device]],
+    ) -> torch.Tensor:
+        """ Make a padded tensor of a 2D inputs. """
+        padded_x = [self._pad_to_max_length(x_i, max_len, pad) for x_i in x]
+        return torch.tensor(padded_x, dtype=dtype, device=device)
+
 

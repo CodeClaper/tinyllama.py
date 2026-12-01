@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 import enum
 import copy
 
@@ -6,6 +7,8 @@ from src.core.block import LogicTokenBlock
 from src.lora.request import LoRARequest
 from src.sampler_params import SamplerParams
 
+PromptLogprobs = List[Optional[Dict[int, float]]]
+SampleLogprobs = List[Dict[int, float]]
 
 class SequenceStatus(enum.Enum):
     WAITING = enum.auto()
@@ -280,3 +283,30 @@ class SequenceOutputs:
                 f'parent_seq_id={self.parent_seq_id}, '
                 f'output_token={self.output_token}), '
                 f'logprobs={self.logprobs}')
+
+class SequenceGroupOutput:
+    """The model output associated with a sequence group."""
+
+    def __init__(
+        self,
+        samples: List[SequenceOutputs],
+        prompt_logprobs: Optional[PromptLogprobs],
+    ) -> None:
+        self.samples = samples
+        self.prompt_logprobs = prompt_logprobs
+
+    def __repr__(self) -> str:
+        return (f"SequenceGroupOutput(samples={self.samples}, "
+                f"prompt_logprobs={self.prompt_logprobs})")
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, SequenceGroupOutput):
+            raise NotImplementedError()
+        return (self.samples == other.samples
+                and self.prompt_logprobs == other.prompt_logprobs)
+
+@dataclass
+class SamplerOutput:
+    
+    outputs: List[SequenceGroupOutput]
+

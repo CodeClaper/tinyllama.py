@@ -356,12 +356,21 @@ class Worker:
         kv_caches = self.cache_engine.get_kv_cache(Device.GPU)
 
         # Execute the model.
-        output = self.model(
+        hidden_states = self.model(
             input_ids=input_tensor,
             positions=position_tensor,
             kv_caches=kv_caches,
             attn_metadata=attn_metadata,
         )
+
+        # Sample the next token.
+        sample = getattr(self.model, 'sample', None)
+        assert sample, f"Logic error, model {self.model_config.model} not implememt <sample> method."
+        output = sample(
+            hidden_states=hidden_states, 
+            sampling_metadata=None,
+        )
+
         return output
 
     def set_random_seed(self, seed: int) -> None:

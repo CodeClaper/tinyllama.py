@@ -10,6 +10,8 @@ from src.defs import KVCache
 from src.model_executor.layers.sampler import Sampler
 from src.model_executor.layers.norm import RMSNorm
 from src.model_executor.layers.rotary_embedding import RotaryEmbedding
+from src.sampler_params import SamplerMetadata
+from src.sequence import SamplerOutput
 
 class Qwen2Attention(nn.Module):
 
@@ -162,11 +164,21 @@ class Qwen2ForCausalLM(nn.Module):
         positions: torch.Tensor,
         kv_caches: List[KVCache],
         attn_metadata: AttentionMetadata,
-    ) -> Dict[int, Any]:
+    ) -> torch.Tensor:
         hidden_states = self.model(input_ids, positions, kv_caches, attn_metadata)
         # Sampling is not part of the model forward pass. The engine/worker
         # will sample from the hidden states once generation is implemented.
         return hidden_states
+
+    def sample(
+        self,
+        hidden_states: torch.Tensor,
+        sampling_metadata: SamplerMetadata,
+    ) -> Optional[SamplerOutput]:
+        return self.sampler(
+            hidden_states,
+            sampling_metadata
+        )
 
     def load_weights(
         self, 

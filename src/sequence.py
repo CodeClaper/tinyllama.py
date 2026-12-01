@@ -104,6 +104,8 @@ class Sequence:
         self.block_size = block_size
         self.status = SequenceStatus.WAITING
         self.logic_token_blocks: List[LogicTokenBlock] = []
+        # Initialize the logical token blocks with the prompt token ids.
+        self._append_token_to_blocks(prompt_token_ids)
         self.output_logprobs: List[Dict[int, float]] = []
         self.output_tokens: List[str] = []
         self.output_text = ""

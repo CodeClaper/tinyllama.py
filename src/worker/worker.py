@@ -70,6 +70,7 @@ class Worker:
         for seq_group_metadata in seq_group_metadata_list:
             assert seq_group_metadata.is_prompt
             seq_ids = list(seq_group_metadata.seq_data.keys())
+            assert len(seq_ids) == 1
             seq_groups.append((seq_ids, seq_group_metadata.sampling_params))
             
             # Use any sequence in the group.
@@ -81,15 +82,13 @@ class Worker:
 
             #NOTE: we should use get_len hrer, because in case of preemption.
             # It contains ouput tokens.
-            prefill_len = min(seq_data.get_len(), computed_len + token_chunk_size)
-            prompt_tokens = seq_data.get_token_ids()[computed_len:prefill_len]
+            prefill_end = min(seq_data.get_len(), computed_len + token_chunk_size)
+            prompt_tokens = seq_data.get_token_ids()[computed_len:prefill_end]
             prompt_len = len(prompt_tokens)
-            prompt_lens.append(prompt_len)
-
             # Roght now, the prefill_len is always same as the lenth of sequence.
             # However, onece chunked prefill is introduced, this assumption can 
             # be changed.
-            assert prefill_len == seq_data.get_len()
+            assert prefill_end == seq_data.get_len()
             prompt_lens.append(prompt_len)
             
             if (computed_block_nums is not None 
@@ -112,7 +111,7 @@ class Worker:
             input_tokens.extend(prompt_tokens)
             #NOTE: here we assume that the first token in the prompt
             # is always the first token in the sequence.
-            input_postions.extend(list(range(computed_len, prefill_len)));
+            input_postions.extend(list(range(computed_len, prefill_end)));
             
             lora_id = seq_group_metadata.get_lora_id()
             if lora_id > 0:

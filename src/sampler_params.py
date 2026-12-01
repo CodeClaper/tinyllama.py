@@ -1,8 +1,15 @@
+from enum import IntEnum
 
+import torch
 
+from typing import Dict, List, Optional, Tuple
+from src.sequence import SequenceData
 
-from typing import Optional
-
+class SamplerType(IntEnum):
+    GREEDY = 0
+    RANDOM = 1
+    RANDOM_SEED = 2
+    BEAM = 3
 
 class SamplerParams:
     """Sample paramaters for text generation.
@@ -124,3 +131,39 @@ class SamplerParams:
                 f"stop={self.stop}, "
                 f"ignore_eos={self.ignore_eos}, "
                 f"max_tokens={self.max_tokens}.")
+
+class SamplerMetadata:
+    """
+    Metadata for input sequences. Used in sampler.
+
+    """
+
+    def __init__(
+        self,
+        seq_groups: Optional[List[Tuple[List[int], SamplerParams]]],
+        seq_data: Optional[Dict[int, SequenceData]],
+        prompt_lens: Optional[List[int]],
+        selected_token_indices: torch.Tensor,
+        categorized_sample_indices: Optional[Dict[SamplerType, torch.Tensor]],
+        generators: Optional[List[torch.Generator]] = None,
+        perform_sampling: bool = True,
+    ) -> None:
+        self.seq_groups = seq_groups
+        self.seq_data = seq_data
+        self.prompt_lens = prompt_lens
+        self.selected_token_indices = selected_token_indices
+        self.categorized_sample_indices = categorized_sample_indices
+        self.generators = generators
+        self.perform_sampling = perform_sampling
+
+        self.num_prompts = len(prompt_lens) if prompt_lens is not None else 0
+
+    def __repr__(self) -> str:
+        return (
+            "SamplingMetadata("
+            f"seq_groups={self.seq_groups}, "
+            f"seq_data={self.seq_data}, "
+            f"prompt_lens={self.prompt_lens}, "
+            f"selected_token_indices={self.selected_token_indices}, "
+            f"categorized_sample_indices={self.categorized_sample_indices}), "
+            f"perform_sampling={self.perform_sampling})")

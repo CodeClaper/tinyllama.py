@@ -112,9 +112,6 @@ class RequestOutput:
         prompt_token_ids = top_n_seqs[0].data.prompt_token_ids
         return cls(seq_group.request_id, prompt, prompt_token_ids, outputs)
 
-
-
-
     def __repr__(self) -> str:
         return (f"RequestOutput(request_id={self.request_id}, "
                 f"prompt={self.prompt}, "
@@ -155,5 +152,3 @@ class ModelList(BaseModel):
     object: str = "list"
     data: list[ModelCard] = Field(default_factory=list)
 
-def kvcache_is_empty(kvcache: KVCache) -> bool:
-    return kvcache[0] is None and kvcache[1] is None

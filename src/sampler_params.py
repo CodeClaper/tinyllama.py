@@ -4,7 +4,7 @@ from enum import IntEnum
 import torch
 
 from typing import Dict, List, Optional, Tuple
-from src.sequence import SequenceData
+from src.sequence_data import SequenceData
 from src.utils import in_wsl
 
 _SAMPLING_EPS = 1e-5

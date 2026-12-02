@@ -6,7 +6,8 @@ from typing import Any, List, Dict, Optional, Tuple
 from src.config import CacheConfig, SchedulerConfig
 from src.core.block_manager import BlockSpaceManager
 from src.core.policy import PolicyFactory
-from src.sequence import Sequence, SequenceData, SequenceGroup, SequenceGroupMetadata, SequenceOutputs, SequenceStatus
+from src.sequence import Sequence, SequenceGroup, SequenceGroupMetadata, SequenceOutputs, SequenceStatus
+from src.sequence_data import SequenceData
 from src.utils import Device, PreemptionMode
 
 _LOGGING_INTERVAL_SECOND = 5

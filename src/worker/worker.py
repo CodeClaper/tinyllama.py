@@ -11,7 +11,8 @@ from src.core.cache_engine import CacheEgnine
 from src.lora.request import LoRARequest
 from src.model_executor.model_loader import load_model
 from src.sampler_params import SamplerParams
-from src.sequence import SequenceData, SequenceGroupMetadata, SequenceOutputs
+from src.sequence import SequenceGroupMetadata, SequenceOutputs
+from src.sequence_data import SequenceData
 from src.utils import Device
 
 class Worker:

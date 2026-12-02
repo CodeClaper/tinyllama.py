@@ -6,7 +6,7 @@ from typing import Optional, List, Tuple, Type
 
 from src.attention.backends.abstract import AttentionBackend, AttentionImpl, AttentionMetadata
 from src.attention.paged_attn import PagedAttention, PagedAttentionMetadata
-from src.defs import KVCache, kvcache_is_empty
+from src.defs import KVCache
 
 
 @dataclass

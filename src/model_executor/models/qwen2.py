@@ -156,7 +156,17 @@ class Qwen2ForCausalLM(nn.Module):
     def __init__(self, config) -> None:
         super().__init__()
         self.model = Qwen2Model(config)
+        # The output embedding (unembedding) maps the final hidden states to
+        # vocabulary logits. The sampler uses its weight matrix for that.
+        self.lm_head = nn.Linear(
+            config.hidden_size,
+            config.vocab_size,
+            bias=False,
+        )
         self.sampler = Sampler(config.vocab_size)
+        self.tie_word_embeddings = getattr(
+            config, "tie_word_embeddings", False
+        )
 
     def forward(
         self, 
@@ -176,8 +186,9 @@ class Qwen2ForCausalLM(nn.Module):
         sampling_metadata: SamplerMetadata,
     ) -> Optional[SamplerOutput]:
         return self.sampler(
+            self.lm_head.weight,
             hidden_states,
-            sampling_metadata
+            sampling_metadata,
         )
 
     def load_weights(
@@ -202,6 +213,18 @@ class Qwen2ForCausalLM(nn.Module):
             loaded.add(name)
 
         missing = set(params) - loaded
+        # Some checkpoints with tied word embeddings do not store a separate
+        # `lm_head.weight`. In that case reuse the input embedding matrix.
+        if (
+            "lm_head.weight" in missing
+            and self.tie_word_embeddings
+            and "model.embed_tokens.weight" in loaded
+        ):
+            params["lm_head.weight"].data.copy_(
+                params["model.embed_tokens.weight"].data
+            )
+            missing.discard("lm_head.weight")
+
         if missing:
             raise ValueError(
                 f"Missing weights for {len(missing)} parameters: "

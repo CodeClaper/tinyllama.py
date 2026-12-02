@@ -1,4 +1,5 @@
 import enum
+from platform import uname
 import uuid
 import torch
 
@@ -36,3 +37,7 @@ def random_uuid() -> str:
 
 def is_hip() -> bool:
     return torch.version.hip is not None
+
+def in_wsl() -> bool:
+    # Reference: https://github.com/microsoft/WSL/issues/4071
+    return "microsoft" in " ".join(uname()).lower()

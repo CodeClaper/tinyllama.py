@@ -1,9 +1,13 @@
+from dataclasses import dataclass
 from enum import IntEnum
 
 import torch
 
 from typing import Dict, List, Optional, Tuple
 from src.sequence import SequenceData
+from src.utils import in_wsl
+
+_SAMPLING_EPS = 1e-5
 
 class SamplerType(IntEnum):
     GREEDY = 0
@@ -28,6 +32,10 @@ class SamplerParams:
             frequency in the generated text so far. Values > 0 encourage the
             model to use new tokens, while values < 0 encourage the model to
             repeat tokens.
+        repetition_penalty: Float that penalizes new tokens based on whether
+            they appear in the prompt and the generated text so far. Values > 1
+            encourage the model to use new tokens, while values < 1 encourage
+            the model to repeat tokens.
         temperature: Float that controls the randomness of the sampling. Lower
             values make the model more deterministic, while higher values make
             the model more random. Zero means greedy sampling.
@@ -35,6 +43,9 @@ class SamplerParams:
             to consider. Must be in (0, 1]. Set to 1 to consider all tokens.
         top_k: Integer that controls the number of top tokens to consider. Set
             to -1 to consider all tokens.
+        min_p: Float that represents the minimum probability for a token to be
+            considered, relative to the probability of the most likely token.
+            Must be in [0, 1]. Set to 0 to disable this.
         use_beam_search: Whether to use beam search instead of sampling.
         stop: List of strings that stop the generation when they are generated.
             The returned output will not contain the stop strings.
@@ -52,9 +63,11 @@ class SamplerParams:
         best_of: int | None = None,
         presence_penalty: float = 0.0,
         frequency_penalty: float = 0.0,
+        repetition_penalty: float = 1.0,
         temperature: float = 1.0,
         top_p: float = 1.0,
         top_k: int = -1,
+        min_p: float = 0.0,
         use_beam_search: bool = False,
         stop: str | list[str] = [],
         ignore_eos: bool = False,
@@ -67,9 +80,11 @@ class SamplerParams:
         self.best_of = best_of if best_of is not None else n
         self.presence_penalty = presence_penalty
         self.frequency_penalty = frequency_penalty
+        self.repetition_penalty = repetition_penalty
         self.temperature = temperature
         self.top_p = top_p
         self.top_k = top_k
+        self.min_p = min_p
         self.use_beam_search = use_beam_search
         self.stop = [stop] if isinstance(stop, str) else list(stop) if stop is not None else []
         self.ignore_eos = ignore_eos
@@ -155,7 +170,6 @@ class SamplerMetadata:
         self.categorized_sample_indices = categorized_sample_indices
         self.generators = generators
         self.perform_sampling = perform_sampling
-
         self.num_prompts = len(prompt_lens) if prompt_lens is not None else 0
 
     def __repr__(self) -> str:
@@ -167,3 +181,192 @@ class SamplerMetadata:
             f"selected_token_indices={self.selected_token_indices}, "
             f"categorized_sample_indices={self.categorized_sample_indices}), "
             f"perform_sampling={self.perform_sampling})")
+
+@dataclass
+class SamplerTensors:
+    """Tensor for sampling."""
+    
+    temperature_tensor: torch.Tensor
+    top_p_tensor: torch.Tensor
+    top_k_tensor: torch.Tensor
+    min_p_tensor: torch.Tensor
+    presence_penaltie_tensor: torch.Tensor
+    frequency_penaltie_tensor: torch.Tensor
+    repetition_penaltie_tensor: torch.Tensor
+    prompt_token_tensor: torch.Tensor
+    output_token_tensor: torch.Tensor
+    
+    @classmethod
+    def build_sampler_tensor(
+        cls, 
+        sampling_metadata: SamplerMetadata,
+        vocab_size: int,
+        device: torch.device,
+        dtype: torch.dtype,
+    ) -> "SamplerTensors":
+        temperatures: List[float] = []
+        top_ps: List[float] = []
+        top_ks: List[int] = []
+        min_ps: List[float] = []
+        presence_penalties: List[float] = []
+        frequency_penalties: List[float] = []
+        repetition_penalties: List[float] = []
+        prompt_tokens: List[List[int]] = []
+        output_tokens: List[List[int]] = []
+        do_penalties = False
+        do_top_p_top_k = False
+        do_min_p = False
+        assert sampling_metadata.seq_groups is not None
+        for i, seq_group in enumerate(sampling_metadata.seq_groups):
+            seq_ids, sampling_params = seq_group
+            temperature = sampling_params.temperature
+            p = sampling_params.presence_penalty
+            f = sampling_params.frequency_penalty
+            r = sampling_params.repetition_penalty
+            top_p = sampling_params.top_p
+            min_p = sampling_params.min_p
+            top_k = min(sampling_params.top_k, vocab_size)
+            top_k = vocab_size if top_k == -1 else top_k
+            if temperature < _SAMPLING_EPS:
+                temperature = 1.0
+            if not do_top_p_top_k and (top_p < 1.0 - _SAMPLING_EPS or top_k != vocab_size):
+                do_top_p_top_k = True
+            if not do_min_p and min_p > _SAMPLING_EPS:
+                do_min_p = True
+            if not do_penalties and (abs(p) >= _SAMPLING_EPS or abs(f) >= _SAMPLING_EPS or abs(r -1.0) >= _SAMPLING_EPS):
+                do_penalties = True
+            if (i < sampling_metadata.num_prompts 
+                and sampling_metadata.prompt_lens is not None 
+                and sampling_params.prompt_logprobs is not None
+            ):
+                prompt_len = sampling_metadata.prompt_lens[i]
+                temperatures += [temperature] * (prompt_len - 1)
+                top_ps += [top_p] * (prompt_len - 1)
+                top_ks += [top_k] * (prompt_len - 1)
+                min_ps += [min_p] * (prompt_len - 1)
+                presence_penalties += [0] * (prompt_len - 1)
+                frequency_penalties += [0] * (prompt_len - 1)
+                repetition_penalties += [1] * (prompt_len - 1)
+                prompt_tokens.extend([] for _ in range(prompt_len - 1))
+                output_tokens.extend([] for _ in range(prompt_len - 1))
+            for seq_id in seq_ids:
+                assert sampling_metadata.seq_data is not None
+                seq_data = sampling_metadata.seq_data[seq_id]
+                prompt_tokens.append(seq_data.prompt_token_ids)
+                output_tokens.append(seq_data.output_token_ids)
+            temperatures += [temperature] * len(seq_ids)
+            top_ps += [top_p] * len(seq_ids)
+            top_ks += [top_k] * len(seq_ids)
+            min_ps += [min_p] * len(seq_ids)
+            presence_penalties += [p] * len(seq_ids)
+            frequency_penalties += [f] * len(seq_ids)
+            repetition_penalties += [r] * len(seq_ids)
+        return SamplerTensors.build_sampler_tensor_exntend(
+            temperatures=temperatures,
+            top_ps=top_ps,
+            top_ks=top_ks,
+            min_ps=min_ps,
+            presence_penalties=presence_penalties,
+            frequency_penalties=frequency_penalties,
+            repetition_penalties=repetition_penalties,
+            prompt_tokens=prompt_tokens,
+            output_tokens=output_tokens,
+            vocab_size=vocab_size,
+            device=device,
+            dtype=dtype,
+        )
+
+    @classmethod
+    def build_sampler_tensor_exntend(
+        cls, 
+        temperatures: List[float], 
+        top_ps: List[float],
+        top_ks: List[int], 
+        min_ps: List[float],
+        presence_penalties: List[float],
+        frequency_penalties: List[float],
+        repetition_penalties: List[float],
+        prompt_tokens: List[List[int]],
+        output_tokens: List[List[int]], 
+        vocab_size: int,
+        device: torch.device,
+        dtype: torch.dtype,
+    ) -> "SamplerTensors":
+        pin_memory = not in_wsl()
+        prompt_max_len = max(len(tokens) for tokens in prompt_tokens)
+        prompt_padded_tokens = [
+            tokens + [vocab_size] * (prompt_max_len - len(tokens))
+            for tokens in prompt_tokens
+        ]
+        output_max_len = max(len(tokens) for tokens in output_tokens)
+        output_padded_tokens = [
+            tokens + [vocab_size] * (output_max_len - len(tokens))
+            for tokens in output_tokens
+        ]
+        temperature_tensor = torch.tensor(
+            temperatures,
+            device="cpu",
+            dtype=dtype,
+            pin_memory=pin_memory,
+        )
+        top_p_tensor = torch.tensor(
+            top_ps,
+            device="cpu",
+            dtype=dtype,
+            pin_memory=pin_memory,
+        )
+        min_p_tensor = torch.tensor(
+            min_ps,
+            device="cpu",
+            dtype=dtype,
+            pin_memory=pin_memory,
+        )
+        presence_penaltie_tensor = torch.tensor(
+            presence_penalties,
+            device="cpu",
+            dtype=dtype,
+            pin_memory=pin_memory,
+        )
+        frequency_penaltie_tensor = torch.tensor(
+            frequency_penalties,
+            device="cpu",
+            dtype=dtype,
+            pin_memory=pin_memory,
+        )
+        repetition_penaltie_tensor = torch.tensor(
+            repetition_penalties,
+            device="cpu",
+            dtype=dtype,
+            pin_memory=pin_memory,
+        )
+        top_k_tensor = torch.tensor(
+            top_ks,
+            device="cpu",
+            dtype=dtype,
+            pin_memory=pin_memory,
+        )
+        prompt_token_tensor = torch.tensor(
+            prompt_padded_tokens,
+            device="cpu",
+            dtype=dtype,
+            pin_memory=pin_memory,
+        )
+        output_token_tensor = torch.tensor(
+            output_padded_tokens,
+            device="cpu",
+            dtype=dtype,
+            pin_memory=pin_memory,
+        )
+        # Because the memory is pinned, we can do non-blocking
+        # transfer to device.
+        return cls(
+            temperature_tensor=temperature_tensor.to(device=device, non_blocking=True),
+            top_p_tensor=top_p_tensor.to(device=device, non_blocking=True),
+            top_k_tensor=top_k_tensor.to(device=device, non_blocking=True),
+            min_p_tensor=min_p_tensor.to(device=device, non_blocking=True),
+            presence_penaltie_tensor=presence_penaltie_tensor.to(device=device, non_blocking=True),
+            frequency_penaltie_tensor=frequency_penaltie_tensor.to(device=device, non_blocking=True),
+            repetition_penaltie_tensor=repetition_penaltie_tensor.to(device=device, non_blocking=True),
+            prompt_token_tensor=prompt_token_tensor.to(device=device, non_blocking=True),
+            output_token_tensor=output_token_tensor.to(device=device, non_blocking=True),
+        )

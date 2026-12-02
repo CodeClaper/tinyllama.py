@@ -1,8 +1,6 @@
 import argparse
 import json
-import os
 from http import HTTPStatus
-from logging import INFO
 from time import time
 
 import fastapi

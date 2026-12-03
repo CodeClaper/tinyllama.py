@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from enum import IntEnum
+from functools import cached_property
 
 import torch
 
@@ -94,7 +95,14 @@ class SamplerParams:
         self.prompt_logprobs = prompt_logprobs
         # Check arguements valid.
         self._check_args()
-
+        
+    @cached_property
+    def sampling_type(self) -> SamplerType:
+        if self.use_beam_search:
+            return SamplerType.BEAM
+        if self.temperature < _SAMPLING_EPS:
+            return SamplerType.GREEDY
+        return SamplerType.RANDOM
 
     def _check_args(self) -> None:
         """Check the input arguements valid. """
@@ -203,7 +211,7 @@ class SamplerTensors:
         vocab_size: int,
         device: torch.device,
         dtype: torch.dtype,
-    ) -> "SamplerTensors":
+    ) -> Tuple["SamplerTensors", bool, bool, bool]:
         temperatures: List[float] = []
         top_ps: List[float] = []
         top_ks: List[int] = []
@@ -261,7 +269,7 @@ class SamplerTensors:
             presence_penalties += [p] * len(seq_ids)
             frequency_penalties += [f] * len(seq_ids)
             repetition_penalties += [r] * len(seq_ids)
-        return SamplerTensors.build_sampler_tensor_exntend(
+        sampling_tensors = SamplerTensors.build_sampler_tensor_exntend(
             temperatures=temperatures,
             top_ps=top_ps,
             top_ks=top_ks,
@@ -275,6 +283,7 @@ class SamplerTensors:
             device=device,
             dtype=dtype,
         )
+        return (sampling_tensors, do_penalties, do_top_p_top_k, do_min_p)
 
     @classmethod
     def build_sampler_tensor_exntend(

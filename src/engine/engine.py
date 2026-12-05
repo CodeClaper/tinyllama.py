@@ -157,9 +157,11 @@ class Engine:
             blocks_to_swap_out=schdule_results.blocks_to_swap_out,
             blocks_to_copy=schdule_results.blocks_to_copy,
         )
+
+        sampler_output = output[0]
         
         # Update the schduler with the mode outputs.
-        seq_groups = self.schduler.update(output)
+        seq_groups = self.schduler.update(sampler_output)
 
         # Decode the sequences.
         self._decode_sequences(seq_groups)

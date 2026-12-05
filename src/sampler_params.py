@@ -5,7 +5,6 @@ from functools import cached_property
 import torch
 
 from typing import Dict, List, Optional, Tuple
-from src.sequence import SequenceGroupOutput
 from src.sequence_data import SequenceData
 from src.utils import in_wsl
 
@@ -382,5 +381,4 @@ class SamplerTensors:
 
 PromptLogprobs = List[Optional[Dict[int, float]]]
 SampleLogprobs = List[Dict[int, float]]
-SamplerOutput = List[SequenceGroupOutput]
 

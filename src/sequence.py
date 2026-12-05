@@ -5,11 +5,8 @@ import copy
 from typing import Dict, List, Optional
 from src.core.block import LogicTokenBlock
 from src.lora.request import LoRARequest
-from src.sampler_params import SamplerParams
+from src.sampler_params import PromptLogprobs, SampleLogprobs, SamplerParams
 from src.sequence_data import SequenceData
-
-PromptLogprobs = List[Optional[Dict[int, float]]]
-SampleLogprobs = List[Dict[int, float]]
 
 class SequenceStatus(enum.Enum):
     WAITING = enum.auto()

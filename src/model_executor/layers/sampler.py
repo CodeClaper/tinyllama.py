@@ -3,7 +3,8 @@ import torch
 from torch import nn
 from typing import Any, Optional, Tuple, List, Dict
 from src.sequence_data import SequenceData
-from src.sampler_params import SamplerMetadata, SamplerOutput, PromptLogprobs, SampleLogprobs, SamplerParams, SamplerTensors, SamplerType
+from src.sequence import SamplerOutput
+from src.sampler_params import SamplerMetadata, PromptLogprobs, SampleLogprobs, SamplerParams, SamplerTensors, SamplerType
 
 class Sampler(nn.Module):
     """

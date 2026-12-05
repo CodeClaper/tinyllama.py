@@ -6,7 +6,7 @@ from typing import Any, List, Dict, Optional, Tuple
 from src.config import CacheConfig, SchedulerConfig
 from src.core.block_manager import BlockSpaceManager
 from src.core.policy import PolicyFactory
-from src.sequence import Sequence, SequenceGroup, SequenceGroupMetadata, SequenceOutputs, SequenceStatus
+from src.sequence import Sequence, SequenceGroup, SequenceGroupMetadata, SamplerOutput, SequenceStatus
 from src.sequence_data import SequenceData
 from src.utils import Device, PreemptionMode
 
@@ -215,24 +215,41 @@ class Scheduler:
 
         return (seq_group_metadata_list, scheduler_result)
 
-    def update(self, seq_ouputs: Dict[int, SequenceOutputs]) -> List[SequenceGroup]:
-        """ Update the running sequences and free blocks. """
-        for seq_group in self.running:
+    def update(self, sampler_output: SamplerOutput) -> List[SequenceGroup]:
+        """Update the running sequences with the sampler output.
+
+        ``sampler_output`` contains one ``SequenceGroupOutput`` per scheduled
+        sequence group, in the same order as ``self.running``. Within each
+        group, ``samples`` is ordered like that group's RUNNING sequences, so
+        the two lists are paired by position instead of indexing a ``Dict``
+        by sequence id.
+        """
+        assert len(sampler_output) == len(self.running), (
+            f"Expected outputs for {len(self.running)} sequence groups, "
+            f"but got {len(sampler_output)}."
+        )
+
+        for seq_group, seq_group_output in zip(self.running, sampler_output):
+            seqs = seq_group.get_seqs(status=SequenceStatus.RUNNING)
+            assert len(seqs) == len(seq_group_output.samples), (
+                f"Sequence group {seq_group.request_id} has {len(seqs)} "
+                f"running sequences, but got "
+                f"{len(seq_group_output.samples)} sampler outputs."
+            )
+
             # Process beam search results before processing the new tokens.
-            for seq in seq_group.get_seqs(status=SequenceStatus.RUNNING):
-                ouput = seq_ouputs[seq.seq_id]
-                if seq.seq_id != ouput.parent_seq_id:
+            for seq, output in zip(seqs, seq_group_output.samples):
+                if seq.seq_id != output.parent_seq_id:
                     # The sequence is a fork of the parent sequence (beam search).
                     # Free the current sequence.
                     self.block_manager.free(seq=seq)
                     # Fork the parent sequence.
-                    parent_seq = seq_group.find(ouput.parent_seq_id)
+                    parent_seq = seq_group.find(output.parent_seq_id)
                     parent_seq.fork(seq)
                     self.block_manager.fork(parent_seq, seq)
 
             # Process the new tokens.
-            for seq in seq_group.get_seqs(status=SequenceStatus.RUNNING):
-                output = seq_ouputs[seq.seq_id]
+            for seq, output in zip(seqs, seq_group_output.samples):
                 seq.append_token_id(output.output_token, output.logprobs)
         
         # Return a shallow copy of the running queue to prevent the queue

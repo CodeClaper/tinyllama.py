@@ -27,10 +27,11 @@ class Engine:
         self.scheduler_config = scheduler_config
         self.workers: List[Worker] = []
         self.tokenizer = load_hf_tokenizer(self.model_config.model)
-        self.schduler = Scheduler(scheduler_config, cache_config)
         self.counter = Counter()
         self._init_workers()
         self._init_cache()
+        # Create the scheduler only after block counts are known.
+        self.schduler = Scheduler(scheduler_config, cache_config)
 
     def _init_workers(self) -> None:
         """Initialize the workers and their configuration. """

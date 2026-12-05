@@ -3,7 +3,7 @@ import torch
 from torch import nn
 from typing import Any, Optional, Tuple, List, Dict
 from src.sequence_data import SequenceData
-from src.sequence import SamplerOutput
+from src.sequence import SamplerOutput, SequenceGroupOutput, SequenceOutputs
 from src.sampler_params import SamplerMetadata, PromptLogprobs, SampleLogprobs, SamplerParams, SamplerTensors, SamplerType
 
 class Sampler(nn.Module):
@@ -482,5 +482,20 @@ class Sampler(nn.Module):
         prompt_logprobs: List[Optional[PromptLogprobs]],
         sample_logprobs: List[SampleLogprobs],
     ) -> SamplerOutput:
-        sampler_output = []
+        sampler_output: SamplerOutput = []
+        for (seq_group, sample_result, group_prompt_logprobs, group_sample_logprobs) in zip(
+            sampling_metadata.seq_groups, sample_results, prompt_logprobs, sample_logprobs
+        ):
+            seq_ids, _ = seq_group
+            next_token_ids, parent_ids = sample_result
+            seq_outputs = []
+            for parent_id, next_token_id, logprobs in zip(
+                parent_ids, next_token_ids, group_sample_logprobs
+            ):
+                seq_outputs.append(SequenceOutputs(
+                    parent_seq_id=seq_ids[parent_id],
+                    output_token=next_token_id,
+                    logprobs=logprobs,
+                ))
+            sampler_output.append(SequenceGroupOutput(seq_outputs, group_prompt_logprobs))
         return sampler_output

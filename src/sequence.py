@@ -251,8 +251,5 @@ class SequenceGroupOutput:
         return (self.samples == other.samples
                 and self.prompt_logprobs == other.prompt_logprobs)
 
-@dataclass
-class SamplerOutput:
-    
-    outputs: List[SequenceGroupOutput]
+SamplerOutput = List[SequenceGroupOutput]
 

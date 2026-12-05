@@ -5,6 +5,7 @@ from functools import cached_property
 import torch
 
 from typing import Dict, List, Optional, Tuple
+from src.sequence import SequenceGroupOutput
 from src.sequence_data import SequenceData
 from src.utils import in_wsl
 
@@ -13,8 +14,7 @@ _SAMPLING_EPS = 1e-5
 class SamplerType(IntEnum):
     GREEDY = 0
     RANDOM = 1
-    RANDOM_SEED = 2
-    BEAM = 3
+    BEAM = 2
 
 class SamplerParams:
     """Sample paramaters for text generation.
@@ -163,9 +163,9 @@ class SamplerMetadata:
 
     def __init__(
         self,
-        seq_groups: Optional[List[Tuple[List[int], SamplerParams]]],
-        seq_data: Optional[Dict[int, SequenceData]],
-        prompt_lens: Optional[List[int]],
+        seq_groups: List[Tuple[List[int], SamplerParams]],
+        seq_data: Dict[int, SequenceData],
+        prompt_lens: List[int],
         selected_token_indices: torch.Tensor,
         categorized_sample_indices: Optional[Dict[SamplerType, torch.Tensor]],
         generators: Optional[List[torch.Generator]] = None,
@@ -379,3 +379,8 @@ class SamplerTensors:
             prompt_token_tensor=prompt_token_tensor.to(device=device, non_blocking=True),
             output_token_tensor=output_token_tensor.to(device=device, non_blocking=True),
         )
+
+PromptLogprobs = List[Optional[Dict[int, float]]]
+SampleLogprobs = List[Dict[int, float]]
+SamplerOutput = List[SequenceGroupOutput]
+

@@ -1,10 +1,9 @@
 import torch
 
-from torch import contiguous_format, nn
-from typing import Optional, Tuple, List, Dict
-from src.sampler_params import SamplerMetadata, SamplerParams, SamplerTensors, SamplerType
+from torch import nn
+from typing import Any, Optional, Tuple, List, Dict
 from src.sequence_data import SequenceData
-
+from src.sampler_params import SamplerMetadata, SamplerOutput, PromptLogprobs, SampleLogprobs, SamplerParams, SamplerTensors, SamplerType
 
 class Sampler(nn.Module):
     """
@@ -76,7 +75,9 @@ class Sampler(nn.Module):
         # Sample the next tokens.
         sample_results = self._sample(probs, logprobs, sampling_metadata)
         # Get the logprobs query results.
-
+        prompt_logprobs, sample_logprobs = self._get_logprobs(logprobs, sampling_metadata, sample_results)
+        # Build sampler output.
+        return self._build_sampler_ouput(sample_results, sampling_metadata, prompt_logprobs, sample_logprobs)
 
     def _prune_hidden_states(
         self, 
@@ -189,18 +190,17 @@ class Sampler(nn.Module):
         probs: torch.Tensor,
         logprobs: torch.Tensor,
         sampling_metadata: SamplerMetadata,
-    ):
+    ) -> List[Tuple[List[int], List[int]]]:
         categorized_seq_group_ids = {t:[] for t in SamplerType}
         categorized_sample_indices = sampling_metadata.categorized_sample_indices
         assert categorized_sample_indices
-        assert sampling_metadata.seq_groups
         for i, seq_group in enumerate(sampling_metadata.seq_groups):
             _, sampling_params = seq_group
             sampling_type = sampling_params.sampling_type
             categorized_seq_group_ids[sampling_type].append(i)
 
         sample_result_dict: Dict[int, Tuple[List[int], List[int]]] = {}
-        sample_metadata = {}
+        sample_metadata: Dict[SamplerType, Any] = {}
         sample_outputs: Dict[SamplerType, torch.Tensor] = {}
 
         # Counterintiutively, having tow loops here is actually faster.
@@ -208,19 +208,19 @@ class Sampler(nn.Module):
         for sampling_type in SamplerType:
             sample_indices = categorized_sample_indices[sampling_type]
             num_tokens = len(sample_indices)
-            if num_tokens == 0:
+            if num_tokens == 0: 
                 continue
             seq_group_ids = categorized_seq_group_ids[sampling_type]
-            seq_grpups = [sampling_metadata.seq_groups[i] for i in seq_group_ids]
-            is_prompt = [i < sampling_metadata.num_prompts for i in seq_group_ids]
-            sample_metadata[sampling_type] = (seq_group_ids, seq_group_ids, is_prompt, sample_indices)
+            seq_groups = [sampling_metadata.seq_groups[i] for i in seq_group_ids]
+            is_prompts = [i < sampling_metadata.num_prompts for i in seq_group_ids]
+            sample_metadata[sampling_type] = (seq_group_ids, seq_groups, is_prompts, sample_indices)
 
             match sampling_type:
                 case SamplerType.GREEDY:
                     sample_outputs[sampling_type] = torch.argmax(logprobs[sample_indices], dim=-1)
                 case SamplerType.RANDOM:
                     max_best_of = 1
-                    for seq_group, is_prompt in zip(seq_grpups, is_prompt):
+                    for seq_group, is_prompt in zip(seq_groups, is_prompts):
                         if is_prompt:
                             _, sampling_params = seq_group
                             max_best_of = max(max_best_of, sampling_params.best_of)
@@ -315,7 +315,32 @@ class Sampler(nn.Module):
         results = []
         for seq_group, is_prompt in zip(selected_seq_groups, is_prompts):
             seq_ids, sampling_params = seq_group
-            
+            num_parent_seqs = len(seq_ids)
+            beam_width = sampling_params.best_of
+            seq_group_logprobs = logprobs[sample_idx: sample_idx + num_parent_seqs]
+            if is_prompt:
+                # Primpt phase
+                assert num_parent_seqs == 1, "Prompt input should have only one seq."
+                parent_ids = [0] * (2 * beam_width)
+                _, next_token_ids = torch.topk(seq_group_logprobs[0], 2 * beam_width)
+                next_token_ids = next_token_ids.tolist()
+            else:
+                # Generation phase
+                cumulative_logprobs = [seq_data[seq_id].cumulative_logprob for seq_id in seq_ids]
+                cumulative_logprobs = torch.tensor(
+                    cumulative_logprobs,
+                    dtype=torch.float,
+                    device=seq_group_logprobs.device,
+                )
+                seq_group_logprobs = (seq_group_logprobs + cumulative_logprobs.unsqueeze(dim=1))
+                _, topk_ids = torch.topk(seq_group_logprobs.flatten(), 2 * beam_width)
+                topk_ids = topk_ids.tolist()
+                vocab_size = seq_group_logprobs.size(-1)
+                parent_ids = [i // vocab_size for i in topk_ids]
+                next_token_ids = [i % vocab_size for i in topk_ids]
+            results.append((next_token_ids, parent_ids))
+            sample_idx += num_parent_seqs
+        assert sample_idx == logprobs.size(0)
         return results
 
     def _multinomial(
@@ -334,7 +359,127 @@ class Sampler(nn.Module):
             # This allows us to do samping with replacement by creating
             # num_samples copies of each row in the tensor, and then
             # batch samping the resulting tensor.
-            probs = probs[:, None, :].expand(probs.shape[0], num_samples, probs.shape[1]).contiguous().view(-1, probs.shape[1])
+            probs = probs[:, None, :].expand(
+                probs.shape[0], num_samples, probs.shape[1]
+            ).contiguous().view(-1, probs.shape[1])
 
         q = torch.empty_like(probs).exponential_(1)
         return probs.div_(q).argmax(dim=1).view(-1, num_samples)
+
+    def _get_logprobs(
+        self, 
+        logprobs: torch.Tensor, 
+        sampling_metadata: SamplerMetadata, 
+        sample_results: List[Tuple[List[int], List[int]]],
+    ) -> Tuple[List[Optional[PromptLogprobs]], List[SampleLogprobs]]:
+        # prepare query indices
+        batched_logprobs_query_seq_indices: List[int] = []
+        batched_logprobs_query_token_indices: List[int] = []
+        largest_num_logprobs = 0
+        sample_idx = 0
+
+        for i, (seq_group, sample_result) in enumerate(
+                zip(sampling_metadata.seq_groups, sample_results)):
+            seq_ids, sampling_params = seq_group
+            next_token_ids, parent_ids = sample_result
+            num_parent_seqs = len(seq_ids)
+            if (i < sampling_metadata.num_prompts 
+                and sampling_params.prompt_logprobs is not None
+            ):
+                largest_num_logprobs = max(largest_num_logprobs, sampling_params.prompt_logprobs)
+                prompt_len = sampling_metadata.prompt_lens[i]
+                prompt_tokens = sampling_metadata.seq_data[seq_ids[0]].prompt_token_ids
+                batched_logprobs_query_seq_indices.extend((sample_idx + j) for j in range(prompt_len - 1))
+                batched_logprobs_query_token_indices.extend(token_id for token_id in prompt_tokens[1:])
+                sample_idx += prompt_len - 1
+            batched_logprobs_query_seq_indices.extend([(sample_idx + parent_id) for parent_id in parent_ids])
+            batched_logprobs_query_token_indices.extend(next_token_ids)
+            if sampling_params.logprobs is not None:
+                largest_num_logprobs = max(largest_num_logprobs,  sampling_params.logprobs)
+            sample_idx += num_parent_seqs
+        assert sample_idx == logprobs.size(0)
+        
+        # Batched query for logprobs of selected token
+        batched_logprobs_query_result = logprobs[[
+            batched_logprobs_query_seq_indices,
+            batched_logprobs_query_token_indices,
+        ]]
+
+        # Batched query for logprobs of topk tokens
+        if largest_num_logprobs > 0:
+            top_logprobs, top_token_ids = torch.topk(logprobs, largest_num_logprobs, dim=-1)
+            top_logprobs = top_logprobs.cpu()
+            top_token_ids = top_token_ids.cpu()
+        else:
+            top_logprobs, top_token_ids = None, None
+        batched_logprobs_query_result = batched_logprobs_query_result.cpu()
+
+        # Gather results
+        result_prompt_logprobs: List[Optional[PromptLogprobs]] = []
+        result_sample_logprobs: List[SampleLogprobs] = []
+        sample_idx = 0
+        query_result_idx = 0
+
+        for i, (seq_group, sample_result) in enumerate(
+                zip(sampling_metadata.seq_groups, sample_results)
+        ):
+            seq_ids, sampling_params = seq_group
+            next_token_ids, parent_ids = sample_result
+
+            # Prompt logprobs
+            if (i < sampling_metadata.num_prompts 
+                and sampling_params.prompt_logprobs is not None
+            ):
+                num_logprobs = sampling_params.prompt_logprobs
+                prompt_len = sampling_metadata.prompt_lens[i]
+                prompt_tokens = sampling_metadata.seq_data[seq_ids[0]].prompt_token_ids
+                group_prompt_logprobs: PromptLogprobs = [None]
+                for token_id in prompt_tokens[1:]:
+                    prompt_logprobs_dict = {
+                        token_id:
+                        batched_logprobs_query_result[query_result_idx].item()
+                    }
+                    if num_logprobs > 0:
+                        assert top_token_ids and top_logprobs
+                        prompt_logprobs_dict.update(zip(
+                            top_token_ids[sample_idx, :num_logprobs].tolist(),
+                            top_logprobs[sample_idx, :num_logprobs].tolist()
+                        ))
+                    group_prompt_logprobs.append(prompt_logprobs_dict)
+                    sample_idx += 1
+                    query_result_idx += 1
+                result_prompt_logprobs.append(group_prompt_logprobs)
+            else:
+                result_prompt_logprobs.append(None)
+            
+            # Sample logprobs
+            num_logprobs = sampling_params.logprobs
+            if num_logprobs is None:
+                num_logprobs = 0
+            group_sample_logprobs: SampleLogprobs = []
+            for next_token_id, parent_id in zip(next_token_ids, parent_ids):
+                sample_logprobs_dict = {
+                    next_token_id:
+                    batched_logprobs_query_result[query_result_idx].item()
+                }
+                query_result_idx += 1
+                if num_logprobs > 0:
+                    assert top_token_ids and top_logprobs
+                    sample_logprobs_dict.update(zip(
+                        top_token_ids[sample_idx + parent_id, : num_logprobs].tolist(),
+                        top_logprobs[sample_idx + parent_id, :num_logprobs].tolist()
+                    ))
+                group_sample_logprobs.append(sample_logprobs_dict)
+            result_sample_logprobs.append(group_sample_logprobs)
+            sample_idx += len(seq_ids)
+        return result_prompt_logprobs, result_sample_logprobs
+
+    def _build_sampler_ouput(
+        self,
+        sample_results: List[Tuple[List[int], List[int]]],
+        sampling_metadata: SamplerMetadata,
+        prompt_logprobs: List[Optional[PromptLogprobs]],
+        sample_logprobs: List[SampleLogprobs],
+    ) -> SamplerOutput:
+        sampler_output = []
+        return sampler_output

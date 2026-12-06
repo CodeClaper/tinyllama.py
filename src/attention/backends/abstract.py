@@ -18,6 +18,12 @@ class AttentionMetadata:
             for field in fields(self)
         }
 
+    def get_prompt_lens(self) -> List[int]:
+        raise NotImplemented
+
+    def get_subquery_lens(self) -> List[int]:
+        raise NotImplemented
+
 class AttentionImpl(ABC):
     
     @abstractmethod

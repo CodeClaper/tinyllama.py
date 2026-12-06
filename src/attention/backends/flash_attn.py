@@ -23,16 +23,22 @@ class FlashAttentionMetadata(AttentionMetadata, PagedAttentionMetadata):
     """
 
     is_prompt: bool
-    prompt_lens: Optional[List[int]]
-    prompt_lens_tensor: Optional[torch.Tensor]
+    prompt_lens: List[int]
+    prompt_lens_tensor: torch.Tensor
     num_prompt_tokens: int
     num_generation_tokens: int
+    subquery_lens: List[int]
     max_subquery_len: int
     max_prompt_len: int
     subquery_start_loc: Optional[torch.Tensor]
     seq_start_loc: Optional[torch.Tensor]
     use_cuda_graph: bool
 
+    def get_prompt_lens(self) -> List[int]:
+        return self.prompt_lens
+
+    def get_subquery_lens(self) -> List[int]:
+        return self.subquery_lens
 
 class FlashAttentionImpl(AttentionImpl):
 

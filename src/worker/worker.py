@@ -10,10 +10,10 @@ from src.config import CacheConfig, ModelConfig, SchedulerConfig
 from src.core.cache_engine import CacheEgnine
 from src.lora.request import LoRARequest
 from src.model_executor.model_loader import load_model
-from src.sampler_params import SamplerParams
+from src.sampler_params import SamplerMetadata, SamplerParams, SamplerType
 from src.sequence import SequenceGroupMetadata, SequenceOutputs
 from src.sequence_data import SequenceData
-from src.utils import Device
+from src.utils import Device, in_wsl
 
 class Worker:
     """A worker class that executes the model on a device."""
@@ -43,12 +43,21 @@ class Worker:
     def _prepare_inputs(
         self, 
         seq_group_metadata_list: List[SequenceGroupMetadata]
-    ) -> Tuple[torch.Tensor, torch.Tensor, AttentionMetadata]:
-        is_prompt = any(seq_group_metadata.is_prompt for seq_group_metadata in seq_group_metadata_list)
+    ) -> Tuple[torch.Tensor, torch.Tensor, AttentionMetadata, SamplerMetadata]:
+        is_prompt = any(seq_group_metadata.is_prompt 
+                        for seq_group_metadata in seq_group_metadata_list)
         if is_prompt:
-            return self._prepare_prompt(seq_group_metadata_list)
+            (input_tensor, position_tensor, attn_metadata) = self._prepare_prompt(seq_group_metadata_list)
         else:
-            return self._prepare_decode(seq_group_metadata_list)
+            (input_tensor, position_tensor, attn_metadata) = self._prepare_decode(seq_group_metadata_list)
+
+        sampling_metadata = self._prepare_sample(
+                seq_group_metadata_list=seq_group_metadata_list, 
+                prompt_lens=attn_metadata.get_prompt_lens(), 
+                subquery_lens=attn_metadata.get_subquery_lens(),
+        )
+        return (input_tensor, position_tensor, attn_metadata, sampling_metadata)
+
     
     def _prepare_prompt(
         self, 
@@ -182,6 +191,7 @@ class Worker:
             prompt_lens_tensor=prompt_lens_tensor,
             num_prompt_tokens=num_prompt_tokens,
             num_generation_tokens=0,
+            subquery_lens=subquery_lens,
             max_subquery_len=max_subquery_len,
             max_context_len=None,
             max_prompt_len=max_prompt_len,
@@ -268,6 +278,7 @@ class Worker:
             prompt_lens_tensor=None,
             num_prompt_tokens=0,
             num_generation_tokens=len(input_tokens),
+            subquery_lens=None,
             max_subquery_len=None,
             max_context_len=max_context_len,
             max_prompt_len=None,
@@ -279,6 +290,66 @@ class Worker:
             kv_cache_dtype="auto",
         )
         return (input_tensor, position_tensor, attn_metadata)
+
+    def _prepare_sample(
+        self,
+        seq_group_metadata_list: List[SequenceGroupMetadata],
+        prompt_lens: List[int],
+        subquery_lens: Optional[List[int]],
+    ) -> SamplerMetadata:
+        seq_groups: List[Tuple[List[int], SamplerParams]] = []
+        selected_token_indices: List[int] = []
+        selected_token_start_idx = 0
+        categorized_sample_indices = {t: [] for t in SamplerType}
+        categorized_sample_indices_start_idx = 0
+        max_subquery_len = max(subquery_lens) if subquery_lens else 1
+
+        for i, seq_group_metadata in enumerate(seq_group_metadata_list):
+            seq_ids = list(seq_group_metadata.seq_data.keys())
+            sampling_params = seq_group_metadata.sampling_params
+            seq_groups.append((seq_ids, sampling_params))
+
+            if seq_group_metadata.is_prompt:
+                assert len(seq_ids) == 1
+                assert subquery_lens is not None
+                subquery_len = subquery_lens[i]
+                if sampling_params.prompt_logprobs is not None:
+                    #NOTE: prompt token positions do not need sample, skip.
+                    categorized_sample_indices_start_idx += subquery_len - 1
+                categorized_sample_indices[sampling_params.sampling_type].append(categorized_sample_indices_start_idx)
+                categorized_sample_indices_start_idx += 1
+
+                if sampling_params.prompt_logprobs is not None:
+                    selected_token_indices.extend(range(selected_token_start_idx, selected_token_start_idx + subquery_len - 1))
+                selected_token_indices.append(selected_token_start_idx + subquery_len - 1)
+                selected_token_start_idx += max_subquery_len
+            else:
+                num_seqs = len(seq_ids)
+                selected_token_indices.extend(range(selected_token_start_idx, selected_token_start_idx + num_seqs))
+                selected_token_start_idx += num_seqs
+
+                categorized_sample_indices[sampling_params.sampling_type].extend(
+                    range(categorized_sample_indices_start_idx, categorized_sample_indices_start_idx + num_seqs)
+                )
+                categorized_sample_indices_start_idx += num_seqs
+        pin_memory = not in_wsl()
+        selected_token_indices_tensor = self._async_h2d(selected_token_indices, dtype=torch.long, pin_memory=pin_memory)
+        categorized_sample_indices = {
+            t: self._async_h2d(seq_ids, dtype=torch.int, pin_memory=pin_memory)
+            for t, seq_ids in categorized_sample_indices.items()
+        }
+        seq_data: Dict[int, SequenceData] = {}
+        for seq_group_metadata in seq_group_metadata_list:
+            seq_data.update(seq_group_metadata.seq_data)
+
+        sampling_metadata = SamplerMetadata(
+            seq_groups=seq_groups,
+            seq_data=seq_data,
+            prompt_lens=prompt_lens,
+            selected_token_indices=selected_token_indices_tensor,
+            categorized_sample_indices=categorized_sample_indices,
+        )
+        return sampling_metadata
 
     @torch.inference_mode()
     def profile_num_available_blocks(
@@ -309,7 +380,7 @@ class Worker:
                 block_tables=None,
             )
             seqs.append(seq)
-        input_tokens, input_postions, attn_metadata = self._prepare_inputs(seqs)
+        input_tokens, input_postions, attn_metadata, _ = self._prepare_inputs(seqs)
         num_layers = self.model_config.get_num_layers()
         self.model(
             input_ids=input_tokens,
@@ -353,7 +424,7 @@ class Worker:
             self.cache_engine.copy(blocks_to_copy)
             issued_cache_op = True
 
-        input_tensor, position_tensor, attn_metadata = self._prepare_inputs(seq_group_metadata_list)
+        input_tensor, position_tensor, attn_metadata, sampling_metadata = self._prepare_inputs(seq_group_metadata_list)
         kv_caches = self.cache_engine.get_kv_cache(Device.GPU)
 
         # Execute the model.
@@ -369,7 +440,7 @@ class Worker:
         assert sample, f"Logic error, model {self.model_config.model} not implememt <sample> method."
         output = sample(
             hidden_states=hidden_states, 
-            sampling_metadata=None,
+            sampling_metadata=sampling_metadata
         )
 
         return output
@@ -406,5 +477,12 @@ class Worker:
         """ Make a padded tensor of a 2D inputs. """
         padded_x = [self._pad_to_max_length(x_i, max_len, pad) for x_i in x]
         return torch.tensor(padded_x, dtype=dtype, device=device)
-
+    
+    def _async_h2d(
+        self, data: List[int], 
+        dtype: torch.dtype, 
+        pin_memory: bool
+    ) -> torch.Tensor:
+        t = torch.tensor(data, dtype=dtype, pin_memory=pin_memory)
+        return t.to(device="cuda", non_blocking=True)
 

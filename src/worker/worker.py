@@ -168,9 +168,11 @@ class Worker:
         # This is requried for utilizing the Tensor Cores in NVIDIA GPUs.
         input_tokens = self._pad_to_aligment(input_tokens, alignment=8)
         input_postions = self._pad_to_aligment(input_postions, alignment=8)
+        slot_mappings = self._pad_to_aligment(slot_mappings, alignment=8, pad=-1)
 
         input_tensor = torch.tensor(input_tokens, dtype=torch.long, device=self.device)
         position_tensor = torch.tensor(input_postions, dtype=torch.long, device=self.device)
+        slot_mapping_tensor = torch.tensor(slot_mappings, dtype=torch.long, device=self.device)
 
         max_prompt_len = max(prompt_lens, default=0)
         max_subquery_len = max(subquery_lens)
@@ -178,15 +180,23 @@ class Worker:
         num_prompt_tokens = len(input_tokens)
 
         prompt_lens_tensor = torch.tensor(prompt_lens, dtype=torch.long, device=self.device)
+        context_lens_tensor = torch.tensor(context_lens, dtype=torch.int32, device=self.device)
         seq_start_loc = torch.zeros(prompt_lens_tensor.shape[0] + 1, dtype=torch.int32, device=self.device)
         subquery_lens_tensor = torch.tensor(subquery_lens, dtype=torch.long, device=self.device)
         subquery_start_loc = torch.zeros(subquery_lens_tensor.shape[0] + 1, dtype=torch.int32, device=self.device)
         torch.cumsum(prompt_lens_tensor, dim=0, dtype=seq_start_loc.dtype, out=seq_start_loc[1:])
         torch.cumsum(subquery_lens_tensor, dim=0, dtype=subquery_start_loc.dtype, out=subquery_start_loc[1:])
+        # The alignment padding is appended after the packed prompt tokens.
+        # Account for it in the final sequence so that the cumulative lengths
+        # cover every query token (the padded queries are masked out causally).
+        seq_start_loc[-1] = num_prompt_tokens
+        if prompt_lens:
+            last_prompt_len = num_prompt_tokens - sum(prompt_lens[:-1])
+            max_prompt_len = max(max_prompt_len, last_prompt_len)
 
         attn_metadata = self.attn_backend.make_metadata(
             is_prompt=True,
-            slot_mapping=slot_mappings,
+            slot_mapping=slot_mapping_tensor,
             prompt_lens=prompt_lens,
             prompt_lens_tensor=prompt_lens_tensor,
             num_prompt_tokens=num_prompt_tokens,
@@ -197,7 +207,7 @@ class Worker:
             max_prompt_len=max_prompt_len,
             subquery_start_loc=subquery_start_loc,
             seq_start_loc=seq_start_loc,
-            context_lens=context_lens,
+            context_lens=context_lens_tensor,
             block_tables=block_tables,
             use_cuda_graph=False,
             kv_cache_dtype="auto",
@@ -264,16 +274,16 @@ class Worker:
             device=self.device,
         )
 
-        # Optimization: Pad the input length to be a alignment of 8.
-        # This is requried for utilizing the Tensor Cores in NVIDIA GPUs.
-        input_tokens = self._pad_to_aligment(input_tokens, alignment=8)
-        input_postions = self._pad_to_aligment(input_postions, alignment=8)
-
+        # Decoding processes one token per sequence. Do not pad here: the
+        # paged-attention kernel treats the query batch dimension as the number
+        # of sequences, so extra padded rows would be interpreted as sequences.
         input_tensor = torch.tensor(input_tokens, dtype=torch.long, device=self.device)
         position_tensor = torch.tensor(input_postions, dtype=torch.long, device=self.device)
+        slot_mapping_tensor = torch.tensor(slot_mappings, dtype=torch.long, device=self.device)
+        context_lens_tensor = torch.tensor(context_lens, dtype=torch.int32, device=self.device)
         attn_metadata = self.attn_backend.make_metadata(
             is_prompt=False,
-            slot_mapping=slot_mappings,
+            slot_mapping=slot_mapping_tensor,
             prompt_lens=None,
             prompt_lens_tensor=None,
             num_prompt_tokens=0,
@@ -284,7 +294,7 @@ class Worker:
             max_prompt_len=None,
             subquery_start_loc=None,
             seq_start_loc=None,
-            context_lens=context_lens,
+            context_lens=context_lens_tensor,
             block_tables=block_tables_tensor,
             use_cuda_graph=False,
             kv_cache_dtype="auto",
@@ -453,9 +463,9 @@ class Worker:
             torch.cuda.manual_seed_all(seed)
 
 
-    def _pad_to_aligment(self, x: List[int], alignment: int) -> List[int]:
-        pad = ((-len(x)) % alignment)
-        return x + [0] * pad
+    def _pad_to_aligment(self, x: List[int], alignment: int, pad: int = 0) -> List[int]:
+        num_pad = ((-len(x)) % alignment)
+        return x + [pad] * num_pad
 
     def _pad_to_max_length(
         self,

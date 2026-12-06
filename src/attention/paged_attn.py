@@ -37,7 +37,7 @@ class PagedAttention:
 
         key_cache = kv_cache[0]
         x = 16 // key_cache.element_size()
-        num_blocks = key_cache.shape[1]
+        num_blocks = key_cache.shape[0]
         key_cache = key_cache.view(num_blocks, num_kv_heads, head_size // x, -1, x)
 
         value_cache = kv_cache[1]

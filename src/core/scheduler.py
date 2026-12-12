@@ -1,14 +1,15 @@
+from collections import deque
 import time
 
 from loguru import logger
-from typing import Any, List, Dict, Optional, Tuple
+from typing import Deque, Iterable, List, Dict, Optional, Set, Tuple
 
-from src.config import CacheConfig, SchedulerConfig
-from src.core.block_manager import BlockSpaceManager
+from src.config import CacheConfig, LoRAConfig, SchedulerConfig
+from src.core.block_manager import AllocStatus, BlockSpaceManager
 from src.core.policy import PolicyFactory
 from src.sequence import Sequence, SequenceGroup, SequenceGroupMetadata, SamplerOutput, SequenceStatus
 from src.sequence_data import SequenceData
-from src.utils import Device, PreemptionMode
+from src.utils import PreemptionMode
 
 _LOGGING_INTERVAL_SECOND = 5
 
@@ -16,18 +17,27 @@ class SchedulerResult:
 
     def __init__(
         self,
+        scheduled_seq_groups: Iterable[SequenceGroup],
+        prompt_run: bool,
+        num_batched_tokens: int,
         blocks_to_swap_in: Dict[int, int],
         blocks_to_swap_out: Dict[int, int],
         blocks_to_copy: Dict[int, List[int]],
+        ignored_seq_groups: List[SequenceGroup],
     ) -> None:
+        self.scheduled_seq_groups = scheduled_seq_groups
+        self.prompt_run = prompt_run
+        self.num_batched_tokens = num_batched_tokens
+        self.blocks_to_swap_in = blocks_to_swap_in
+        self.blocks_to_swap_out = blocks_to_swap_out
+        self.blocks_to_copy = blocks_to_copy
+        self.ignored_seq_groups = ignored_seq_groups
         # Swap in and out should never happen at the same time.
         assert not (blocks_to_swap_in and blocks_to_swap_out)
-        self.blocks_to_swap_in  = blocks_to_swap_in
-        self.blocks_to_swap_out = blocks_to_swap_out
-        self.blocks_to_copy     = blocks_to_copy
 
     def is_empty(self) -> bool:
-        return (not self.blocks_to_swap_in and 
+        return (not self.scheduled_seq_groups and
+                not self.blocks_to_swap_in and 
                 not self.blocks_to_swap_out and 
                 not self.blocks_to_copy)
 
@@ -37,18 +47,27 @@ class Scheduler:
         self,
         scheduler_config: SchedulerConfig,
         cache_config: CacheConfig,
-        is_log_stats: bool = False,
+        lora_config: Optional[LoRAConfig],
     ) -> None:
         self.scheduler_config = scheduler_config
         self.cache_config = cache_config
-        self.is_log_stats = is_log_stats
+        self.lora_config = lora_config
         self.policy = PolicyFactory.get_policy("fcfs")
         self.block_manager = BlockSpaceManager(cache_config=self.cache_config)
-        self.waiting: List[SequenceGroup] = []
-        self.running: List[SequenceGroup] = []
-        self.swapped: List[SequenceGroup] = []
+
+        # Sequence groups in the WAITING state.
+        self.waiting: Deque[SequenceGroup] = deque()
+        # Sequence groups in the RUNNING state.
+        self.running: Deque[SequenceGroup] = deque()
+        # Sequence groups in the SWAPPED state.
+        self.swapped: Deque[SequenceGroup] = deque()
         self.last_logging_time: float = 0.0
         self.num_input_tokens: List[Tuple[float, int]] = []
+        self.prompt_limit = min(self.scheduler_config.max_model_len, self.scheduler_config.max_num_batched_tokens)
+    
+    @property
+    def lora_enabled(self) -> bool:
+        return bool(self.lora_config)
 
     def add_seq_group(
         self, 
@@ -57,146 +76,209 @@ class Scheduler:
         self.waiting.append(seq_group)
 
 
-    def _schedule(self) -> Tuple[SchedulerResult, List[str]]:
+    def _schedule(self) -> SchedulerResult:
+        # Blocks that need to be swapped or copied before model execution.
         blocks_to_swap_in: Dict[int, int] = {}
         blocks_to_swap_out: Dict[int, int] = {}
         blocks_to_copy: Dict[int, List[int]] = {}
         
-        now = time.time()
+        now = time.monotonic()
+
+        # Join waiting sequences if possible.
+        if not self.swapped:
+            ignored_seq_groups: List[SequenceGroup] = []
+            scheduled: List[SequenceGroup] = []
+            # The total number of sequences on the fly, including
+            # requests in the generation phase.
+            num_curr_seqs = sum(seq_group.get_num_seqs() for seq_group in self.running)
+            curr_loras: Optional[Set[int]] = set(seq_group.lora_int_id for seq_group in self.running) if self.lora_enabled else None
+            seq_lens: List[int] = []
+
+            # Optimization: We do not sort the waiting queue sine the preempted sequence groups are added
+            # to the front and new queue groups are added to the back.
+            leftover_waiting_sequences = deque()
+            while self.running:
+                seq_group = self.waiting[0]
+                waiting_seqs = seq_group.get_seqs(status=SequenceStatus.WAITING)
+                assert len(waiting_seqs) == 1, "Waing sequence group should have only one prompt sequence."
+                num_prompt_tokens = waiting_seqs[0].get_len()
+                if num_prompt_tokens > self.prompt_limit:
+                    logger.warning(
+                        f"Input prompt ({num_prompt_tokens} tokens) is too long"
+                        f"and exceeds limit of {self.prompt_limit}"
+                    )
+                    for seq in waiting_seqs:
+                        seq.status = SequenceStatus.FINISHED_ABORTED
+                    ignored_seq_groups.append(seq_group)
+                    self.waiting.popleft()
+                    continue
+
+                # If the sequence group cannot be allocated, stop.
+                can_allocate = self.block_manager.can_allocate(seq_group)
+                if can_allocate == AllocStatus.LATER:
+                    break
+                elif can_allocate == AllocStatus.NEVER:
+                    logger.warning(
+                        f"Input prompt({num_prompt_tokens} tokens) is too long"
+                        f"and exceeds the capacity of block_manager."
+                    )
+                    for seq in waiting_seqs:
+                        seq.status = SequenceStatus.FINISHED_IGNORED
+                    ignored_seq_groups.append(seq_group)
+                    self.waiting.popleft()
+                    continue
+
+                lora_int_id = 0
+                if self.lora_enabled:
+                    assert curr_loras and self.lora_config
+                    lora_int_id = seq_group.lora_int_id
+                    if (lora_int_id > 0 and lora_int_id not in curr_loras and 
+                        len(curr_loras) > self.lora_config.max_loras
+                    ):  
+                        # We don't have a space for another LoRA, 
+                        # so we ignore this request for now.
+                        leftover_waiting_sequences.appendleft(seq_group)
+                        self.waiting.popleft()
+                        continue
+
+                # If the number of batched tokens exceeds the limit, stop.
+                new_seq_lens = seq_lens + [num_prompt_tokens]
+                num_batched_tokens = len(new_seq_lens) * max(new_seq_lens)
+                if num_batched_tokens > self.scheduler_config.max_num_batched_tokens:
+                    break
+
+                # The total number of sequences in the RUNNING state should not
+                # exceed the maximun number of sequences.
+                num_new_seqs = seq_group.get_max_num_running_seqs()
+                if num_curr_seqs + num_new_seqs > self.scheduler_config.max_num_seqs:
+                    break
+
+                num_paddings = num_batched_tokens - sum(new_seq_lens)
+                if num_paddings > self.scheduler_config.max_paddings:
+                    break
+                seq_lens = new_seq_lens
+
+                if lora_int_id > 0:
+                    assert curr_loras
+                    curr_loras.add(lora_int_id)
+        
+                self.waiting.popleft()
+                self._allocate(seq_group)
+                self.running.append(seq_group)
+                num_curr_seqs += num_new_seqs
+                scheduled.append(seq_group)
+            
+            self.waiting.extendleft(leftover_waiting_sequences)
+
+            if scheduled or ignored_seq_groups:
+                scheduler_result = SchedulerResult(
+                    scheduled_seq_groups=scheduled,
+                    prompt_run=True,
+                    num_batched_tokens=len(seq_lens) * max(seq_lens) if seq_lens else 0,
+                    blocks_to_swap_in=blocks_to_swap_in,
+                    blocks_to_swap_out=blocks_to_swap_out,
+                    blocks_to_copy=blocks_to_copy,
+                    ignored_seq_groups=ignored_seq_groups,
+                )
+                return scheduler_result
+        # NOTE: preemption happens only when there is no avaliable slot
+        # to keep all the sequence groups in the RUNNING state.
+        # In this case, the policy is responsible for deciding which sequence
+        # groups to preempt.
         self.running = self.policy.sort_by_priority(now, self.running)
 
-        running: List[SequenceGroup] = []
+        # Reserve new token slots for the running sequence groups.
+        running: Deque[SequenceGroup] = deque()
         preempted: List[SequenceGroup] = []
-
         while self.running:
-            seq_group = self.running.pop(0)
+            seq_group = self.running.popleft()
             while not self.block_manager.can_append_slot(seq_group):
                 if self.running:
-                    # Preempt the lowest-priority sequence groups.
-                    victim_seq_group = self.running.pop(-1)
+                    # Preempt the lowest-prority sequence groups.
+                    victim_seq_group = self.running.pop()
                     self._preempt(victim_seq_group, blocks_to_swap_out)
                     preempted.append(victim_seq_group)
                 else:
-                    # There is no other sequence to be preempted.
+                    # No other sequence groups can be preempted.
                     # Preempt the current sequence group.
                     self._preempt(seq_group, blocks_to_swap_out)
                     preempted.append(seq_group)
-                    break
             else:
+                # Append new slots to the sequence group.
                 self._append_slot(seq_group, blocks_to_copy)
-                running.append(seq_group)
         self.running = running
 
-        # Swap in the sequence group in the SWAPPED state if possible.
+        # Swap in the sequence groups in the SWAPPED state if possible.
         self.swapped = self.policy.sort_by_priority(now, self.swapped)
-        num_cur_seqs = sum(
-            seq_group.get_num_seqs(status=SequenceStatus.RUNNING)
-            for seq_group in self.running
-        )
-        while self.swapped and not blocks_to_swap_out:
-            seq_group = self.swapped[0]
-            if seq_group in preempted:
-                break
-            if not self.block_manager.can_swap_in(seq_group):
-                break
+        if not preempted:
+            num_curr_seqs = sum(seq_group.get_max_num_running_seqs() for seq_group in self.running)
+            curr_loras = set(seq_group.lora_int_id for seq_group in self.running) if self.lora_enabled else None
+            leftover_swapped = deque()
 
-            # The total number of sequences in the RUNNING state should not
-            # exceed the maximum number of sequences.
-            num_new_seqs = seq_group.get_num_seqs(status=SequenceStatus.SWAPPED)
-            if num_cur_seqs + num_new_seqs > self.scheduler_config.max_num_seqs:
-                break
-            
-            seq_group = self.swapped.pop(0)
-            self._swap_in(seq_group, blocks_to_swap_in)
-            self._append_slot(seq_group, blocks_to_copy)
-            self.running.append(seq_group)
-            num_cur_seqs += num_new_seqs
-            
+            while self.swapped:
+                seq_group = self.swapped[0]
+                lora_int_id = 0
+                if self.lora_enabled:
+                    assert curr_loras and self.lora_config
+                    lora_int_id = seq_group.lora_int_id
+                    if (lora_int_id > 0 and lora_int_id not in curr_loras 
+                        and len(curr_loras) >= self.lora_config.max_loras
+                    ):
+                        # We donnot have a space for another LoRA, so we ignore the request for now.
+                        leftover_swapped.appendleft(seq_group)
+                        self.swapped.popleft()
+                        continue
+                
+                # If the sequence group cannot be swapped in, stop.
+                if not self.block_manager.can_swap_in(seq_group):
+                    break
+
+                # The total number of sequences in the RUNNING state should not 
+                # exceed the maximun number of sequences.
+                num_new_seqs = seq_group.get_max_num_running_seqs()
+                if num_curr_seqs + num_new_seqs > self.scheduler_config.max_num_seqs:
+                    break
+
+                if lora_int_id > 0:
+                    assert curr_loras
+                    curr_loras.add(lora_int_id)
+                
+                self.swapped.popleft()
+                self._swap_in(seq_group, blocks_to_swap_in)
+                self._append_slot(seq_group, blocks_to_copy)
+                num_curr_seqs += num_new_seqs
+                self.running.append(seq_group)
+
+            self.swapped.extendleft(leftover_swapped)
+        
+        # Each sequence in the generation phase only takes one token slot.
+        # Therefore, the number of batched tokens is equal to the number of
+        # seqence in the RUNNING state.
         num_batched_tokens = sum(
             seq_group.get_num_seqs(status=SequenceStatus.RUNNING)
             for seq_group in self.running
         )
 
-        prompt_group_ids: List[str] = []
-        if not self.swapped:
-            while self.waiting:
-                seq_group = self.waiting[0]
-                if seq_group in preempted:
-                    break
-                if not self.block_manager.can_allocate(seq_group):
-                    break
-                assert len(seq_group.get_seqs()) > 0
-                first_seq = seq_group.get_seqs()[0]
-                num_prompt_tokens = first_seq.get_len()
-                if num_batched_tokens + num_prompt_tokens > self.scheduler_config.max_num_batched_tokens:
-                    break
-                num_new_seqs = seq_group.get_num_seqs(status=SequenceStatus.WAITING)
-                if num_cur_seqs + num_new_seqs > self.scheduler_config.max_num_seqs:
-                    break
-
-                seq_group = self.waiting.pop(0)
-                self._allocate(seq_group)
-                self.running.append(seq_group)
-                num_batched_tokens += num_prompt_tokens
-                num_cur_seqs += num_new_seqs
-                prompt_group_ids.append(seq_group.request_id)
-        
         scheduler_result = SchedulerResult(
+            scheduled_seq_groups=self.running,
+            prompt_run=False,
+            num_batched_tokens=num_batched_tokens,
             blocks_to_swap_in=blocks_to_swap_in,
             blocks_to_swap_out=blocks_to_swap_out,
             blocks_to_copy=blocks_to_copy,
+            ignored_seq_groups=[],
         )
-
-        if not self.is_log_stats:
-            return scheduler_result, prompt_group_ids
-        
-        now = time.time()
-        if num_batched_tokens > 0:
-            self.num_input_tokens.append((now, num_batched_tokens))
-        elapsed_time = now - self.last_logging_time
-        if elapsed_time > _LOGGING_INTERVAL_SECOND:
-            self.last_logging_time = now
-            self.num_input_tokens = [
-                (t, n) for t, n in self.num_input_tokens
-                if now - t < _LOGGING_INTERVAL_SECOND
-            ]
-            if len(self.num_input_tokens) > 1:
-                total_num_tokens = sum(n for _, n in self.num_input_tokens[:-1])
-                window = now - self.num_input_tokens[0][0]
-                avg_throughput = total_num_tokens / window
-            else:
-                avg_throughput = 0.0
-
-            total_num_gpu_blocks = self.cache_config.num_gpu_blocks
-            num_free_gpu_blocks  = self.block_manager.get_num_free_blocks(Device.GPU)
-            num_used_gpu_blocks  = total_num_gpu_blocks - num_free_gpu_blocks
-            gpu_cache_usage      = num_used_gpu_blocks / total_num_gpu_blocks
-
-            total_num_cpu_blocks = self.cache_config.num_cpu_blocks
-            if total_num_cpu_blocks > 0:
-                num_free_cpu_blocks = self.block_manager.get_num_free_blocks(Device.CPU)
-                num_used_cpu_blocks = total_num_cpu_blocks - num_free_cpu_blocks
-                cpu_cache_usage     = num_used_cpu_blocks / total_num_cpu_blocks
-            else: 
-                cpu_cache_usage     = 0.0
-            
-            logger.info(
-                f"Throughput: {avg_throughput: .1f} tokens/s, "
-                f"Running: {len(self.running)} reqs, "
-                f"Swapped: {len(self.swapped)} reqs, "
-                f"Waiting: {len(self.waiting)} reqs, "
-                f"GPU KV cache usage: { gpu_cache_usage * 100:.1f}%"
-                f"CPU KV cache usage: { cpu_cache_usage * 100:.1f}%")
-        
-        return scheduler_result, prompt_group_ids
+        return scheduler_result
 
     def schedule(self) -> Tuple[List[SequenceGroupMetadata], SchedulerResult]:
-        """ Sechdule sequence groups. """
-        scheduler_result, prompt_group_ids = self._schedule()
+       #  Sechdule sequence groups. 
+       #  This function call changes the internal states of the scheduler
+       #  such as self.running, self.swapped, and self.waiting
+
+        scheduler_result = self._schedule()
         seq_group_metadata_list: List[SequenceGroupMetadata] = []
 
-        for seq_group in self.running:
-            is_prompt = seq_group.request_id in prompt_group_ids
+        for seq_group in scheduler_result.scheduled_seq_groups:
             seq_data: Dict[int, SequenceData] = {}
             block_tables: Dict[int, List[int]] = {}
             for seq in seq_group.get_seqs(status=SequenceStatus.RUNNING):
@@ -206,58 +288,20 @@ class Scheduler:
 
             seq_group_metadata = SequenceGroupMetadata(
                 request_id=seq_group.request_id,
-                is_prompt=is_prompt,
+                is_prompt=scheduler_result.prompt_run,
                 seq_data=seq_data,
                 sampling_params=seq_group.sampling_params,
                 block_tables=block_tables,
+                lora_request=seq_group.lora_request,
             )
             seq_group_metadata_list.append(seq_group_metadata)
 
         return (seq_group_metadata_list, scheduler_result)
-
-    def update(self, sampler_output: SamplerOutput) -> List[SequenceGroup]:
-        """Update the running sequences with the sampler output.
-
-        ``sampler_output`` contains one ``SequenceGroupOutput`` per scheduled
-        sequence group, in the same order as ``self.running``. Within each
-        group, ``samples`` is ordered like that group's RUNNING sequences, so
-        the two lists are paired by position instead of indexing a ``Dict``
-        by sequence id.
-        """
-        assert len(sampler_output) == len(self.running), (
-            f"Expected outputs for {len(self.running)} sequence groups, "
-            f"but got {len(sampler_output)}."
-        )
-
-        for seq_group, seq_group_output in zip(self.running, sampler_output):
-            seqs = seq_group.get_seqs(status=SequenceStatus.RUNNING)
-            assert len(seqs) == len(seq_group_output.samples), (
-                f"Sequence group {seq_group.request_id} has {len(seqs)} "
-                f"running sequences, but got "
-                f"{len(seq_group_output.samples)} sampler outputs."
-            )
-
-            # Process beam search results before processing the new tokens.
-            for seq, output in zip(seqs, seq_group_output.samples):
-                if seq.seq_id != output.parent_seq_id:
-                    # The sequence is a fork of the parent sequence (beam search).
-                    # Free the current sequence.
-                    self.block_manager.free(seq=seq)
-                    # Fork the parent sequence.
-                    parent_seq = seq_group.find(output.parent_seq_id)
-                    parent_seq.fork(seq)
-                    self.block_manager.fork(parent_seq, seq)
-
-            # Process the new tokens.
-            for seq, output in zip(seqs, seq_group_output.samples):
-                seq.append_token_id(output.output_token, output.logprobs)
-        
-        # Return a shallow copy of the running queue to prevent the queue
-        # from being modified by the caller.
-        return self.running.copy()
     
-    def free_seq(self, seq: Sequence, finish_status: SequenceStatus) -> None:
-        seq.status = finish_status
+    def fork_seq(self, parent_seq: Sequence, child_seq: Sequence) -> None:
+        self.block_manager.fork(parent_seq, child_seq)
+    
+    def free_seq(self, seq: Sequence) -> None:
         self.block_manager.free(seq)
 
     def free_finished_seq_groups(self) -> None:
@@ -265,7 +309,7 @@ class Scheduler:
             seq_group for seq_group in self.running 
             if not seq_group.is_finished()
         ]
-        self.running = running
+        self.running = deque(running)
 
     def _allocate(
         self,

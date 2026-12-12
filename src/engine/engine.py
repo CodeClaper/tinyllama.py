@@ -81,6 +81,11 @@ class Engine:
         if want_model == self.model_config.model:
             return None
         return f"The model `{want_model}` does not exist."
+
+    def has_unfinished_requests(self) -> bool:
+        """Return True if there are requests still waiting, running, or swapped."""
+        scheduler = self.schduler
+        return bool(scheduler.waiting or scheduler.running or scheduler.swapped)
     
     def generate(
         self,

@@ -95,7 +95,7 @@ class Scheduler:
             # Optimization: We do not sort the waiting queue sine the preempted sequence groups are added
             # to the front and new queue groups are added to the back.
             leftover_waiting_sequences = deque()
-            while self.running:
+            while self.waiting:
                 seq_group = self.waiting[0]
                 waiting_seqs = seq_group.get_seqs(status=SequenceStatus.WAITING)
                 assert len(waiting_seqs) == 1, "Waing sequence group should have only one prompt sequence."

@@ -82,7 +82,8 @@ async def create_completion(raw_request: Request):
         final_output = None
         finished = False
         while not finished:
-            for request_output in engine.step():
+            request_outputs = engine.step()
+            for request_output in request_outputs:
                 if request_output.request_id != request_id:
                     continue
                 final_output = request_output
@@ -90,7 +91,10 @@ async def create_completion(raw_request: Request):
                     output.finish_reason is not None
                     for output in request_output.outputs
                 )
-            logger.info("Looping.")
+            # If the engine has nothing left to do and we never got a result,
+            # stop instead of spinning forever.
+            if not finished and not request_outputs and not engine.has_unfinished_requests():
+                break
     except Exception as exc:  # noqa: BLE001
         logger.exception(f"Failed to generate completion for request {request_id}.")
         return create_error_response(

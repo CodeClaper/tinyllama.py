@@ -204,6 +204,7 @@ class Scheduler:
             else:
                 # Append new slots to the sequence group.
                 self._append_slot(seq_group, blocks_to_copy)
+                running.append(seq_group)
         self.running = running
 
         # Swap in the sequence groups in the SWAPPED state if possible.

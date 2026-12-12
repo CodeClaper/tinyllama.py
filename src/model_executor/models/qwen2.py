@@ -1,8 +1,7 @@
 import torch
-from torch._prims_common import Tensor
 import torch.nn as nn
 
-from typing import Any, Dict, List, Optional, Tuple
+from typing import List, Optional, Tuple
 from transformers import Qwen2Config
 from src.attention.backends.abstract import AttentionMetadata
 from src.attention.layer import Attention
@@ -12,6 +11,22 @@ from src.model_executor.layers.norm import RMSNorm
 from src.model_executor.layers.rotary_embedding import RotaryEmbedding
 from src.sampler_params import SamplerMetadata
 from src.sequence import SamplerOutput
+
+class Qwen2MLP(nn.Module):
+
+    def __init__(
+        self,
+        hidden_size: int,
+        intermediate_size: int,
+    ) -> None:
+        super().__init__()
+        self.gate_proj = nn.Linear(hidden_size, intermediate_size, bias=False)
+        self.up_proj = nn.Linear(hidden_size, intermediate_size, bias=False)
+        self.down_proj = nn.Linear(intermediate_size, hidden_size, bias=False)
+        self.act_fn = nn.SiLU()
+    
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
 
 class Qwen2Attention(nn.Module):
 
@@ -84,15 +99,15 @@ class Qwen2DecoderLayer(nn.Module):
 
     def __init__(self, config: Qwen2Config):
         super().__init__()
-        self.hidden_size = config.hidden_size
         self.self_attn = Qwen2Attention(
-            hidden_size=self.hidden_size,
+            hidden_size=config.hidden_size,
             num_heads=config.num_attention_heads,
             num_kv_heads=getattr(
                 config, "num_key_value_heads", config.num_attention_heads
             ),
             rope_theta=getattr(config, "rope_theta", 10000.0)
         )
+        self.mlp = Qwen2MLP(config.hidden_size, config.intermediate_size)
         self.input_layernorm = RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.post_attention_layernorm = RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
 
@@ -116,7 +131,8 @@ class Qwen2DecoderLayer(nn.Module):
             kv_cache=kv_cache,
             attn_metadata=attn_metadata
         )
-
+        hidden_states, residual = self.post_attention_layernorm(hidden_states, residual)
+        hidden_states = self.mlp(hidden_states)
         return hidden_states, residual
 
 class Qwen2Model(nn.Module):
@@ -167,6 +183,11 @@ class Qwen2ForCausalLM(nn.Module):
         self.tie_word_embeddings = getattr(
             config, "tie_word_embeddings", False
         )
+        # Share the embedding matrix instead of allocating a second copy of
+        # it. For a 3B model with a 152k vocabulary this saves ~600 MB on the
+        # GPU, which matters a lot on 8 GB cards.
+        if self.tie_word_embeddings:
+            self.lm_head.weight = self.model.embed_tokens.weight
 
     def forward(
         self, 
@@ -209,7 +230,10 @@ class Qwen2ForCausalLM(nn.Module):
             param = params.get(name)
             if param is None:
                 continue
-            param.data.copy_(weight.to(device=param.device, dtype=param.dtype))
+            # Copy directly (CPU -> GPU). Calling `.to(device=...)` first
+            # allocates a full-size temporary on the GPU, which can OOM while
+            # the model weights are already consuming most of the memory.
+            param.data.copy_(weight)
             loaded.add(name)
 
         missing = set(params) - loaded

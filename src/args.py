@@ -49,7 +49,8 @@ class EngineArgs:
             dtype=self.dtype, 
             download_dir=self.download_dir, 
             local_dir=self.local_dir, 
-            use_np_weights=self.use_np_weights
+            use_np_weights=self.use_np_weights,
+            max_model_len=self.max_model_len,
         )
         cache_config = CacheConfig(
             block_size=self.block_size, 

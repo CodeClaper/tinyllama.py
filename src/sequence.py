@@ -2,10 +2,10 @@ from dataclasses import dataclass
 import enum
 import copy
 
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 from src.core.block import LogicTokenBlock
 from src.lora.request import LoRARequest
-from src.sampler_params import PromptLogprobs, SampleLogprobs, SamplerParams
+from src.sampler_params import PromptLogprobs, SamplerParams
 from src.sequence_data import SequenceData
 
 class SequenceStatus(enum.Enum):
@@ -15,6 +15,7 @@ class SequenceStatus(enum.Enum):
     FINISHED_STOPPED = enum.auto()
     FINISHED_LENGTH_CAPPED = enum.auto()
     FINISHED_ABORTED = enum.auto()
+    FINISHED_IGNORED = enum.auto()
     
     @staticmethod
     def is_finished(status: "SequenceStatus") -> bool:
@@ -22,6 +23,7 @@ class SequenceStatus(enum.Enum):
             SequenceStatus.FINISHED_STOPPED,
             SequenceStatus.FINISHED_LENGTH_CAPPED,
             SequenceStatus.FINISHED_ABORTED,
+            SequenceStatus.FINISHED_IGNORED,
         ]
     
     @staticmethod
@@ -43,21 +45,30 @@ class Sequence:
     def __init__(
         self,
         seq_id: int,
-        prompt: str,
+        prompt: Optional[str],
         prompt_token_ids: List[int],
         block_size: int,
+        lora_request: Optional[LoRARequest] = None,
     ) -> None:
         self.seq_id = seq_id
         self.prompt = prompt
         self.data = SequenceData(prompt_token_ids)
         self.block_size = block_size
+        self.lora_request = lora_request
         self.status = SequenceStatus.WAITING
         self.logic_token_blocks: List[LogicTokenBlock] = []
+
         # Initialize the logical token blocks with the prompt token ids.
         self._append_token_to_blocks(prompt_token_ids)
         self.output_logprobs: List[Dict[int, float]] = []
-        self.output_tokens: List[str] = []
         self.output_text = ""
+
+        # Used for incremental detokenization
+        self.prefix_offset = 0
+        self.read_offset = 0
+
+        # Input + ouput tokens
+        self.tokens: Optional[List[str]] = None
 
     def _append_logical_block(self) -> None:
         block = LogicTokenBlock(
@@ -95,8 +106,14 @@ class Sequence:
     def get_len(self) -> int:
         return self.data.get_len()
 
+    def get_prompt_len(self) -> int:
+        return self.data.get_prompt_len()
+
     def get_output_len(self) -> int:
         return self.data.get_output_len()
+    
+    def get_token_ids(self) -> List[int]:
+        return self.data.get_token_ids()
 
     def get_last_token_id(self) -> int:
         return self.data.get_last_token_id()
@@ -107,13 +124,32 @@ class Sequence:
     def get_cumulative_logprob(self) -> float:
         return self.data.cumulative_logprob
 
+    def get_beam_search_score(
+        self,
+        length_penalty: float = 0.0,
+        seq_len: Optional[int] = None,
+        eos_token_id: Optional[int] = None,
+    ) -> float:
+        """
+        Calculate the beam search score with length penalty.
+        Adapted from
+        https://github.com/huggingface/transformers/blob/ccb92be23def445f2afdea94c31286f84b89eb5b/src/transformers/generation/beam_search.py#L938
+        """
+        if seq_len is None:
+            seq_len = self.get_len()
+            if (eos_token_id is not None 
+                and self.get_last_token_id() == eos_token_id
+            ):
+                seq_len -= 1
+        return self.get_cumulative_logprob() / (seq_len ** length_penalty)
+
     def is_finished(self) -> bool:
         return SequenceStatus.is_finished(self.status)
     
-    def fork(self, child_seq: "Sequence") -> None:
-        child_seq.logic_token_blocks = copy.deepcopy(self.logic_token_blocks)
-        child_seq.output_logprobs = copy.deepcopy(self.output_logprobs)
-        child_seq.data = copy.deepcopy(self.data)
+    def fork(self, new_seq_id: int) -> "Sequence":
+        new_seq = copy.deepcopy(self)
+        new_seq.seq_id = new_seq_id
+        return new_seq
 
     def __repr__(self) -> str:
         return (f'Sequence(seq_id={self.seq_id}, '
@@ -128,20 +164,39 @@ class SequenceGroup:
         seqs: List[Sequence],
         sampling_params: SamplerParams,
         arrival_time: float,
+        lora_request: Optional[LoRARequest] = None,
+        prefix: Optional[Any] = None,
     ) -> None:
         self.request_id = request_id
-        self.seqs = seqs
+        self.seqs_dict = {seq.seq_id: seq for seq in seqs}
         self.sampling_params = sampling_params
         self.arrival_time = arrival_time
+        self.lora_request = lora_request
+        self.prefix = prefix
+        self.prompt_logprobs: Optional[PromptLogprobs] = None
+
+    @property
+    def lora_int_id(self) -> int:
+        return self.lora_request.lora_id if self.lora_request else 0
 
     def get_seqs(
         self, 
         status: Optional[SequenceStatus] = None,
     ) -> List[Sequence]:
         if status is None:
-            return self.seqs
+            return list(self.seqs_dict.values())
         else:
-            return [seq for seq in self.seqs if seq.status == status]
+            return [seq for seq in self.seqs_dict.values() if seq.status == status]
+
+    def get_unfinished_seqs(self) -> List[Sequence]:
+        return [
+            seq for seq in self.seqs_dict.values() if not seq.is_finished()
+        ]
+
+    def get_finished_seqs(self) -> List[Sequence]:
+        return [
+            seq for seq in self.seqs_dict.values() if seq.is_finished()
+        ]
 
     def get_num_seqs(
         self,
@@ -149,14 +204,45 @@ class SequenceGroup:
     ) -> int:
         return len(self.get_seqs(status))
 
+    def get_num_unfinished_seqs(self) -> int:
+        return len(self.get_unfinished_seqs())
+
+    def get_max_num_running_seqs(self) -> int:
+        """
+        The maximum number of sequences running in parallel in the remaing
+        lifetime of the request.
+        """
+        if self.sampling_params.use_beam_search:
+            # For beam search, maximally there will always be `best_of` beam
+            # candidates running in the future.
+            return self.sampling_params.best_of
+        else:
+            if self.sampling_params.best_of > self.get_num_seqs():
+                # At prompt stage, the sequence group is not yet filled up
+                # and only have one sequence running. However, in the generation
+                # stage, we will have `best_of` sequences running.
+                return self.sampling_params.best_of
+            # At samping stages, return the number of actual sequences
+            # that are not finished yet.
+            return self.get_num_unfinished_seqs()
+
     def find(self, seq_id: int) -> Sequence:
-        for seq in self.seqs:
-            if seq.seq_id == seq_id:
-                return seq
-        raise ValueError(f"Sequence {seq_id} not found.")
+        if seq_id not in self.seqs_dict:
+            raise ValueError(f"Sequence {seq_id} not found.")
+        return self.seqs_dict[seq_id]
+
+    def add(self, seq: Sequence) -> None:
+        if seq.seq_id in self.seqs_dict:
+            raise ValueError(f"Sequence {seq.seq_id} aleady exists.")
+        self.seqs_dict[seq.seq_id] = seq
+
+    def remove(self, seq_id: int) -> None:
+        if seq_id not in self.seqs_dict:
+            raise ValueError(f"Sequence {seq_id} not found.")
+        del self.seqs_dict[seq_id]
 
     def is_finished(self) -> bool:
-        return all(seq.is_finished() for seq in self.seqs)
+        return all(seq.is_finished() for seq in self.get_seqs())
 
 class SequenceGroupMetadata:
     """

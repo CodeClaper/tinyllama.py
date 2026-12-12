@@ -40,7 +40,7 @@ class EngineArgs:
         # Set the attributes from the parsed arguments.
         return cls(**{attr: getattr(args, attr) for attr in attrs})
         
-    def create_engine_configs(self) -> Tuple[ModelConfig, CacheConfig, SchedulerConfig, LoRAConfig]:
+    def create_engine_configs(self) -> Tuple[ModelConfig, CacheConfig, SchedulerConfig, Optional[LoRAConfig]]:
         model_config = ModelConfig(
             model=self.model, 
             tokenizer=self.tokenizer,
@@ -70,7 +70,7 @@ class EngineArgs:
             max_lora_rank=self.max_lora_rank,
             max_loras=self.max_loras,
             max_cpu_loras=max_cpu_loras,
-        )
+        ) if self.enable_lora else None
 
         return (model_config, cache_config, scheduler_config, lora_config)
 

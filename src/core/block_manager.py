@@ -1,3 +1,4 @@
+import enum
 from typing import List, Dict, Optional, Set, Tuple
 from src.config import CacheConfig
 from src.utils import Device
@@ -7,6 +8,20 @@ from src.sequence import Sequence, SequenceGroup, SequenceStatus
 
 # Mapping: logical block number -> physical block.
 BlockTable = List[PhysicalTokenBlock]
+
+class AllocStatus(enum.Enum):
+    """
+    Result for BlockSpaceManager.can_allocate.
+
+    1. OK: seq_group can be allocated now.
+    2. LATER: seq_group cannot be allocated. 
+        The capacity of allocator is lager than seq_group required.
+    3. NEVER: seq_group can never be allocated.
+        The capacity is too large to be allocated in GPU.
+    """
+    OK = enum.auto()
+    LATER = enum.auto()
+    NEVER = enum.auto()
 
 class BlockAllocator:
     """
@@ -54,8 +69,14 @@ class BlockSpaceManager:
         self,
         cache_config: CacheConfig,
         watermark: float = 0.01,
+        sliding_window: Optional[int] = None,
     ) -> None:
         self.cache_config = cache_config
+        self.block_sliding_window = None
+        if sliding_window is not None:
+            assert sliding_window % cache_config.block_size == 0, f"Bad sliding_window: {sliding_window} for block_size: {cache_config.block_size}"
+            self.block_sliding_window = sliding_window // cache_config.block_size
+
         self.watermark = watermark
         assert self.watermark > 0
         self.watermark_blocks = int(watermark * self.cache_config.num_gpu_blocks)
@@ -80,14 +101,27 @@ class BlockSpaceManager:
     def can_allocate(
         self, 
         seq_group: SequenceGroup,
-    ) -> bool:
-        seqs = seq_group.get_seqs()
+    ) -> AllocStatus:
+        seqs = seq_group.get_seqs(status=SequenceStatus.WAITING)
         # Here we assume that all sequences in the group are the same prompt.
         seq = seqs[0]
         num_required_blocks = len(seq.logic_token_blocks)
-        num_free_gpu_blocks = self.gpu_allocator.get_num_free_blocks()
-        return num_free_gpu_blocks - num_required_blocks >= self.watermark_blocks
 
+        if seq_group.prefix is not None and seq_group.prefix.allocated:
+            num_required_blocks -= seq_group.prefix.get_num_blocks()
+
+        if self.block_sliding_window is not None:
+            num_required_blocks = min(num_required_blocks, self.block_sliding_window)
+        num_free_gpu_blocks = self.gpu_allocator.get_num_free_blocks()
+        num_total_gpu_blocks = self.cache_config.num_gpu_blocks
+
+        # Use watermark to avoid frequent cache eviction.
+        if num_total_gpu_blocks - num_required_blocks < self.watermark_blocks:
+            return AllocStatus.NEVER
+        if num_free_gpu_blocks - num_required_blocks >= self.watermark_blocks:
+            return AllocStatus.OK
+        else:
+            return AllocStatus.LATER
 
     def allocate(
         self, 

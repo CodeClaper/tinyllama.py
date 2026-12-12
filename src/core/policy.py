@@ -1,5 +1,6 @@
 
-from typing import List
+from collections import deque
+from typing import Deque, List
 from src.sequence import SequenceGroup
 
 
@@ -16,13 +17,13 @@ class Policy:
     def sort_by_priority(
         self,
         now: float,
-        seq_groups: List[SequenceGroup],
-    ) -> List[SequenceGroup]:
-        return sorted(
+        seq_groups: Deque[SequenceGroup],
+    ) -> Deque[SequenceGroup]:
+        return deque(sorted(
             seq_groups, 
             key=lambda seq_grop: self.get_priority(now, seq_grop),
             reverse=True
-        )
+        ))
 
 
 class FCFS(Policy):

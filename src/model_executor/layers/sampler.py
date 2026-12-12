@@ -401,10 +401,10 @@ class Sampler(nn.Module):
         assert sample_idx == logprobs.size(0)
         
         # Batched query for logprobs of selected token
-        batched_logprobs_query_result = logprobs[[
+        batched_logprobs_query_result = logprobs[(
             batched_logprobs_query_seq_indices,
             batched_logprobs_query_token_indices,
-        ]]
+        )]
 
         # Batched query for logprobs of topk tokens
         if largest_num_logprobs > 0:

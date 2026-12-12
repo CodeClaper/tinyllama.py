@@ -4,7 +4,7 @@ from functools import cached_property
 
 import torch
 
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple, Union
 from src.sequence_data import SequenceData
 from src.utils import in_wsl
 
@@ -47,14 +47,28 @@ class SamplerParams:
             considered, relative to the probability of the most likely token.
             Must be in [0, 1]. Set to 0 to disable this.
         use_beam_search: Whether to use beam search instead of sampling.
+        length_penalty: Float value that penalizes sequences based on their length.
+        early_stopping: Controls the stopping condition for beam search. It accepts
+            the following values: `True`, where the generation stops as soon as there
+            are `best_of` complete candidates; `False`, where an heuristic is applied
+            and the generation stops when is it very unlikey to find better canidates;
+            `"never"`, where the beam search procedure only stops when there cannot be
+            better candidates (canonical beam search algorithm).
         stop: List of strings that stop the generation when they are generated.
             The returned output will not contain the stop strings.
+        stop_token_ids: List of tokens that stop the generation when they are
+            generated. The returned output will contain the stop tokens unless
+            the stop token are special tokens.
+        include_stop_str_in_ouput: Wheter to include the stop strings in output
+            tokens after the EOS token is generated.
         ignore_eos: Whether to ignore the EOS token and continue generating
             tokens after the EOS token is generated.
         max_tokens: Maximum number of tokens to generate per output sequence.
         min_tokens: Minimum number of tokens to generate per output sequence.
         logprobs: Number of log probabilities to return per output token.
         prompt_logprobs: Number of log probabilities to return per prompt token.
+        skip_special_tokens: Wheter to skip special tokens in the output.
+        space_between_special_tokens: Whether to add spaces between spacial token in the output. Default to True.
     """
 
     def __init__(
@@ -69,12 +83,18 @@ class SamplerParams:
         top_k: int = -1,
         min_p: float = 0.0,
         use_beam_search: bool = False,
-        stop: str | list[str] = [],
+        length_penalty: float = 1.0,
+        early_stopping: Union[bool, str] = False,
+        stop: Optional[Union[str, List[str]]] = None,
+        stop_token_ids: Optional[List[int]] = None,
+        include_stop_str_in_ouput: bool = False,
         ignore_eos: bool = False,
         max_tokens: int = 16,
         min_tokens: int = 0,
         logprobs: Optional[int] = None,
         prompt_logprobs: Optional[int] = None,
+        skip_special_tokens: bool = True,
+        space_between_special_tokens: bool = True,
     ) -> None:
         self.n = n
         self.best_of = best_of if best_of is not None else n
@@ -86,12 +106,18 @@ class SamplerParams:
         self.top_k = top_k
         self.min_p = min_p
         self.use_beam_search = use_beam_search
+        self.length_penalty = length_penalty
+        self.early_stopping = early_stopping
         self.stop = [stop] if isinstance(stop, str) else list(stop) if stop is not None else []
+        self.stop_token_ids = stop_token_ids if stop_token_ids is not None else []
+        self.include_stop_str_in_ouput = include_stop_str_in_ouput
         self.ignore_eos = ignore_eos
         self.max_tokens = max_tokens
         self.min_tokens = min_tokens
         self.logprobs = logprobs
         self.prompt_logprobs = prompt_logprobs
+        self.skip_special_tokens = skip_special_tokens
+        self.space_between_special_tokens = space_between_special_tokens
         # Check arguements valid.
         self._check_args()
         

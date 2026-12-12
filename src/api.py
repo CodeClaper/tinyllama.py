@@ -1,18 +1,17 @@
 import argparse
 import json
+import fastapi
+import uvicorn
+
 from http import HTTPStatus
 from time import time
-
-import fastapi
 from loguru import logger
-import uvicorn
 from fastapi import Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
 from src.args import EngineArgs
-from src.config import CacheConfig, LoRAConfig, ModelConfig, SchedulerConfig
 from src.defs import CompletionRequest, ErrorResponse
 from src.engine.engine import Engine
 from src.logger import setup_logging
@@ -91,6 +90,7 @@ async def create_completion(raw_request: Request):
                     output.finish_reason is not None
                     for output in request_output.outputs
                 )
+            logger.info("Looping.")
     except Exception as exc:  # noqa: BLE001
         logger.exception(f"Failed to generate completion for request {request_id}.")
         return create_error_response(

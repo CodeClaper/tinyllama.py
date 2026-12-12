@@ -11,8 +11,6 @@ from src.sequence import Sequence, SequenceGroup, SequenceGroupMetadata, Sampler
 from src.sequence_data import SequenceData
 from src.utils import PreemptionMode
 
-_LOGGING_INTERVAL_SECOND = 5
-
 class SchedulerResult:
 
     def __init__(

@@ -1,7 +1,9 @@
-from typing import Optional
+import sys
 
 import torch
 
+from dataclasses import dataclass
+from typing import ClassVar, Optional
 from loguru import logger
 from transformers import AutoConfig, PretrainedConfig
 
@@ -31,17 +33,38 @@ def get_head_size(hf_config: PretrainedConfig) -> int:
 
 
 class ModelConfig:
-    """Configuration for the model."""
+    """
+    Configuration for the model.
+
+    Args:
+        model: Name or path of the HuggingFace model to use.
+        tokenizer: Name or path of the HuggingFace tokenizer to use.
+        tokenizer_mode: Tokenizer mode. "auto" will use the fast tokenizer if avaliable.
+            and "slow" will always use the slow tokenizer.
+        trust_remote_code: Trust remote code (e.g., from HuggingFace) when downloading 
+            the model and tokenizer.
+        dtype: Data type for model weights and activations. The "auto" option will use
+            FP16 precision for FP32 and FP16 models. And BF16 precision for BF16 models.
+        max_model_len: Maximum length of a sequence(including prompt and output). 
+            If None, will be derived from the model.
+    """
 
     def __init__(
         self,
         model: str,
+        tokenizer: str,
+        tokenizer_mode: str,
+        trust_remote_code: bool,
         dtype: str,
-        download_dir: str | None,
-        local_dir: str | None,
+        download_dir: Optional[str],
+        local_dir: Optional[str],
         use_np_weights: bool,
+        max_model_len: Optional[int] = None,
     ) -> None:
         self.model = model
+        self.tokenizer = tokenizer
+        self.tokenizer_mode = tokenizer_mode
+        self.trust_remote_code = trust_remote_code
         self.download_dir = download_dir
         self.local_dir = local_dir
         self.use_np_weights = use_np_weights
@@ -66,6 +89,7 @@ class ModelConfig:
             **hf_kwargs,
         )
         self.dtype = _get_and_verify_dtype(self.hf_config, dtype)
+        self.max_model_len = _get_and_verify_max_len(self.hf_config, max_model_len)
 
     def get_head_size(self) -> int:
         """Return the attention head size for a HuggingFace config."""
@@ -142,12 +166,19 @@ class CacheConfig:
         block_size: int,
         swap_space: int,
         gpu_memory_utilization: float,
+        sliding_window: Optional[int] = None,
     ) -> None:
         self.block_size = block_size
         self.gpu_memory_utilization = gpu_memory_utilization
         self.swap_space_bytes = swap_space * _Gib
         self.num_gpu_blocks = 0
         self.num_cpu_blocks = 0
+        self.sliding_window = sliding_window
+        self._verify_args()
+
+    def _verify_args(self):
+        if self.gpu_memory_utilization > 1.0:
+            raise ValueError(f"GPU memory utilization must be less than 1.0. Got {self.gpu_memory_utilization}")
 
 
 class SchedulerConfig:
@@ -157,14 +188,52 @@ class SchedulerConfig:
     Args:
         max_num_batched_tokens: Maximum number of tokens to be process in a single iteration.
         max_num_seqs: Maximum number of sequences to be processed in a single iteration.
+        max_model_len: Maximum length of a sequence(including prompt and generated text).
+        max_paddings: Maximum number of paddings to be added to a batch.
     """
     def __init__(
         self,
-        max_num_batched_tokens: int,
-        max_num_seqs: int
-    ):
-        self.max_num_batched_tokens = max_num_batched_tokens
+        max_num_batched_tokens: Optional[int],
+        max_num_seqs: int,
+        max_model_len: int,
+        max_paddings: int,
+    ):  
+        if max_num_batched_tokens is not None:
+            self.max_num_batched_tokens = max_num_batched_tokens
+        else:
+            # If max_model_len is too short, use 2048 as the default value for 
+            # higher throught.
+            self.max_num_batched_tokens = max(max_model_len, 2048)
         self.max_num_seqs = max_num_seqs
+        self.max_model_len = max_model_len
+        self.max_paddings = max_paddings
+        self._verify_args()
+
+    def _verify_args(self) -> None:
+        if self.max_num_batched_tokens < self.max_model_len:
+            raise ValueError(
+                f"max_num_batched_tokens ({self.max_num_batched_tokens}) is "
+                f"smaller than max_model_len ({self.max_model_len}). "
+                "This effectively limits the maximum sequence length to "
+                "max_num_batched_tokens and makes vLLM reject longer "
+                "sequences. Please increase max_num_batched_tokens or "
+                "decrease max_model_len."
+            )
+        if self.max_num_batched_tokens < self.max_num_seqs:
+            raise ValueError(
+                f"max_num_batched_tokens ({self.max_num_batched_tokens}) must "
+                "be greater than or equal to max_num_seqs "
+                f"({self.max_num_seqs})."
+            )
+
+@dataclass
+class LoRAConfig:
+    max_lora_rank: int
+    max_loras: int
+    max_cpu_loras: Optional[int] = None
+    lora_dtype: Optional[torch.dtype] = None
+    lora_extra_vocab_size: int = 256
+    lora_vocab_padding_size: ClassVar[int] = 256
 
 
 _STR_DTYPE_TO_TORCH_DTYPE = {
@@ -209,4 +278,71 @@ def _get_and_verify_dtype(
                 f"{compute_capability[0]}.{compute_capability[1]}."
             )
     return torch_dtype
+
+
+def _get_and_verify_max_len(
+    hf_config: PretrainedConfig,
+    max_model_len: Optional[int],
+) -> int:
+    """Get and verify the model's maximum length."""
+    derived_max_model_len = sys.maxsize
+    max_len_key = None
+    possible_keys = [
+        # OPT
+        "max_position_embeddings",
+        # GPT-2
+        "n_positions",
+        # MPT
+        "max_seq_len",
+        # ChatGLM2
+        "seq_length",
+        # Others
+        "max_sequence_length",
+        "max_seq_length",
+        "seq_len",
+    ]
+    for key in possible_keys:
+        max_len_key = getattr(hf_config, key, None)
+        if max_len_key is not None:
+            derived_max_model_len = min(derived_max_model_len, max_len_key)
+    if derived_max_model_len == sys.maxsize:
+        if max_model_len is not None:
+            # If max_model_len is specified, we use it.
+            return max_model_len
+
+        default_max_len = 2048
+        logger.warning(
+            "The model's config.json does not contain any of the following "
+            "keys to determine the original maximum length of the model: "
+            f"{possible_keys}. Assuming the model's maximum length is "
+            f"{default_max_len}.")
+        derived_max_model_len = default_max_len
+
+    rope_scaling = getattr(hf_config, "rope_scaling", None)
+    if rope_scaling is None:
+        rope_scaling = getattr(hf_config, "rope_parameters", None)
+    if rope_scaling is not None:
+        rope_type = rope_scaling.get("type", rope_scaling.get("rope_type"))
+        scaling_factor = rope_scaling.get("factor")
+        if rope_type == "yarn":
+            derived_max_model_len = rope_scaling[
+                "original_max_position_embeddings"]
+        if scaling_factor is not None:
+            derived_max_model_len *= scaling_factor
+
+    if max_model_len is None:
+        return int(derived_max_model_len)
+    if max_model_len > derived_max_model_len:
+        raise ValueError(
+            f"User-specified max_model_len ({max_model_len}) is greater than "
+            f"the derived max_model_len ({max_len_key}={derived_max_model_len}"
+            " in model's config.json). This may lead to incorrect model "
+            "outputs or CUDA errors. Make sure the value is correct and "
+            "within the model context size.")
+    return int(max_model_len)
+
+
+
+
+
 

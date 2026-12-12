@@ -11,7 +11,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
-from src.config import CacheConfig, ModelConfig, SchedulerConfig
+from src.args import EngineArgs
+from src.config import CacheConfig, LoRAConfig, ModelConfig, SchedulerConfig
 from src.defs import CompletionRequest, ErrorResponse
 from src.engine.engine import Engine
 from src.logger import setup_logging
@@ -26,30 +27,6 @@ def create_error_response(status_code: HTTPStatus, message: str) -> JSONResponse
         status_code=status_code
     )
 
-def create_model_config(args: argparse.Namespace) -> ModelConfig:
-    """Create the ModelConfig from the parsed command-line arguments. """
-    return ModelConfig(
-        model=args.model, 
-        dtype=args.dtype, 
-        download_dir=args.download_dir, 
-        local_dir=args.local_dir, 
-        use_np_weights=args.use_np_weights
-    )
-
-def create_cache_config(args: argparse.Namespace) -> CacheConfig:
-    """Create the CacheConfig from the parsed command-line arguments. """
-    return CacheConfig(
-        block_size=args.block_size, 
-        swap_space=args.swap_space,
-        gpu_memory_utilization=args.gpu_memory_utilization,
-    )
-
-def create_scheduler_config(args: argparse.Namespace) -> SchedulerConfig:
-    """Create the SchedulerConfig from the parsed command-line arguments. """
-    return SchedulerConfig(
-        max_num_batched_tokens=args.max_num_batched_tokens,
-        max_num_seqs=args.max_num_seqs,
-    )
 
 @app.get("/v1/models")
 async def get_available_models():
@@ -158,32 +135,41 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(prog="python -m src.api", description="Tinyllama.py OpenAI-Compatible RESTful API server.")
     parser.add_argument("--host",       type=str, default="localhost", help="host name")
     parser.add_argument("--port",       type=int, default=8080, help="port number")
-    parser.add_argument("--model",      type=str, required=True, help="name or path the huggingface model to use")
-    parser.add_argument("--block-size", type=int, default=16, choices=[8, 16, 32], help="token block size")
-    parser.add_argument("--swap_space", type=int, default=8, help="CPU swap space size (GB) per GPU.")
+    parser.add_argument("--model",      type=str, required=True, help="name or path the huggingface model to use.")
+    parser.add_argument("--tokenizer",  type=str, default=None, help="name or path the huggingface tokenizer to use.")
+    parser.add_argument("--tokenizer-mode",  type=str, default="auto", choices=['auto', 'slow'], help='tokenizer mode, "auto" will use fast tokenizer if available, and "slow" will alway use the slow tokenizer.')
+    parser.add_argument("--trust-remote-code", action='store_true', help="trust remote code from huggingface," )
+    parser.add_argument("--block-size", type=int, default=EngineArgs.block_size, choices=[8, 16, 32], help="token block size")
+    parser.add_argument("--swap_space", type=int, default=EngineArgs.swap_space, help="CPU swap space size (GB) per GPU.")
+    parser.add_argument("--max-model-len", type=int, default=EngineArgs.max_model_len, help='model context length. If unspecifid, will be automatically derived from model.')
     parser.add_argument("--dtype",      type=str, default="auto", choices=['auto', 'half', 'bfloat16', 'float'], help='data type for model weights and activations. '
                                                                                                                       'The "auto" option will use FP16 precision '
                                                                                                                       'for FP32 and FP16 models, and BF precision for BF16 models')
-    parser.add_argument("--gpu-memory-utilization", type=float, default=0.90, help="the percentage of CPU memory to be usedd for the model executor")
+    parser.add_argument("--gpu-memory-utilization", type=float, default=EngineArgs.gpu_memory_utilization, help="the percentage of CPU memory to be usedd for the model executor")
     parser.add_argument('--download-dir', type=str, help='directory to download and load the weights.') 
     parser.add_argument('--local-dir', type=str, help='local directory to load the weights.') 
     parser.add_argument('--use-np-weights', action='store_true', help='save a numpy copy of model weights for faster loading. This can increase the disk usage by up to 2x.')
-    parser.add_argument("--max-num-batched-tokens", type=int, default=2048, help="maximum number of tokens processed in a single iteration")
-    parser.add_argument("--max-num-seqs", type=int, default=256, help="maximum number of sequences processed in a single iteration")
+    parser.add_argument("--max-num-batched-tokens", type=int, default=EngineArgs.max_num_batched_tokens, help="maximum number of tokens processed in a single iteration")
+    parser.add_argument("--max-num-seqs", type=int, default=EngineArgs.max_num_seqs, help="maximum number of sequences processed in a single iteration")
+    parser.add_argument("--max-paddings", type=int, default=EngineArgs.max_paddings, help="maximum number of paddings in a batch.")
+    parser.add_argument("--enable-lora", action="store_true", help="if true, enable handling of LoRA adapter.")
+    parser.add_argument("--max-loras", type=int, default=EngineArgs.max_loras, help="max number of LoRAs in a single bath.")
+    parser.add_argument("--max-lora-rank", type=int, default=EngineArgs.max_lora_rank, help="max LoRA rank.")
+    parser.add_argument("--max-cpu-loras", type=int, default=EngineArgs.max_cpu_loras, help="max number of LoRAs to store in CPU memory. Must be >= than max_num_seqs. Default to max_num_seqs.")
     args = parser.parse_args()
+    engine_args = EngineArgs.from_cli_args(args)
+    model_config, cache_config, scheduler_config, lora_config = engine_args.create_engine_configs()
+    engine = Engine(
+        model_config=model_config,
+        cache_config=cache_config,
+        scheduler_config=scheduler_config,
+        lora_config=lora_config,
+    )
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
         allow_methods=["*"],
         allow_headers=["*"],
-    )
-    model_config = create_model_config(args)
-    cache_config = create_cache_config(args)
-    scheduler_config = create_scheduler_config(args)
-    engine = Engine(
-        model_config=model_config,
-        cache_config=cache_config,
-        scheduler_config=scheduler_config,
     )
     logger.info(f"Running model: {model_config.model}")
     uvicorn.run(app=app, host=args.host, port=args.port, log_level="info", log_config=None, timeout_keep_alive=10)

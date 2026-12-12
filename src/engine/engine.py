@@ -166,14 +166,13 @@ class Engine:
             return []
         
         # Execute the model.
-        output = self._run_worker(
+        sampler_output = self._run_worker(
             "execute_model",
             seq_group_metadata_list=seq_group_metadata_list,
             blocks_to_swap_in=schdule_results.blocks_to_swap_in,
             blocks_to_swap_out=schdule_results.blocks_to_swap_out,
             blocks_to_copy=schdule_results.blocks_to_copy,
         )
-        sampler_output = output[0]
         return self._process_model_output(sampler_output, schdule_results)
 
     def get_tokenizer_for_seq(self, sequence: Sequence) -> PreTrainedTokenizer:
@@ -261,12 +260,12 @@ class Engine:
     
     def _process_model_output(
         self,
-        output: SamplerOutput,
+        sampler_output: SamplerOutput,
         scheduler_result: SchedulerResult,
     ) -> List[RequestOutput]:
         # Update the scheduled sequence groups with the model outputs.
         scheduled_seq_groups = scheduler_result.scheduled_seq_groups
-        for seq_group, outputs in zip(scheduled_seq_groups, output):
+        for seq_group, outputs in zip(scheduled_seq_groups, sampler_output):
             self._process_sequence_group_ouputs(seq_group, outputs)
 
         # Free the finished sequence groups.

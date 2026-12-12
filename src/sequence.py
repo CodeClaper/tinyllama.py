@@ -45,7 +45,7 @@ class Sequence:
     def __init__(
         self,
         seq_id: int,
-        prompt: Optional[str],
+        prompt: str,
         prompt_token_ids: List[int],
         block_size: int,
         lora_request: Optional[LoRARequest] = None,
@@ -157,6 +157,17 @@ class Sequence:
                 f'num_blocks={len(self.logic_token_blocks)})')
 
 class SequenceGroup:
+    """
+    A group of sequence that are geneated from the same prompt.
+
+    Args:
+        request_id: The unique ID of the request.
+        seqs: The list of sequences.
+        sampling_params: The sampling parameters used to generate the outputs.
+        arrival_time: The arrival time of the request.
+        lora_request: LoRA request.
+        prefix: The prefix of the prompt of the sequence group.
+    """
 
     def __init__(
         self,
@@ -174,6 +185,18 @@ class SequenceGroup:
         self.lora_request = lora_request
         self.prefix = prefix
         self.prompt_logprobs: Optional[PromptLogprobs] = None
+    
+    @property
+    def prompt(self) -> str:
+        # All sequence in the group should have the same prompt. 
+        # We use the prompt of an arbitrary sequence.
+        return next(iter(self.seqs_dict.values())).prompt
+
+    @property
+    def prompt_token_ids(self) -> List[int]:
+        # All sequence in the group should have the same prompt. 
+        # We use the prompt of an arbitrary sequence.
+        return next(iter(self.seqs_dict.values())).data.prompt_token_ids
 
     @property
     def lora_int_id(self) -> int:

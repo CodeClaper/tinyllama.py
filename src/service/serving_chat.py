@@ -1,14 +1,19 @@
 from http import HTTPStatus
 from time import time
-from typing import Optional, Union
-
-from fastapi import Request
+from typing import Literal, Optional, Union, cast
 from loguru import logger
 
-from src.service.serving_engine import ServingEngine
+from src.defs import (
+    ChatCompletionRequest,
+    ChatCompletionResponse,
+    ChatCompletionResponseChoice,
+    ChatMessage,
+    ErrorResponse,
+    UsageInfo,
+)
 from src.engine.engine import Engine
+from src.service.serving_engine import ServingEngine
 from src.utils import random_uuid
-from src.defs import ChatCompletionRequest, ChatCompletionResponse, ChatCompletionResponseChoice, ChatMessage, ErrorResponse, UsageInfo
 
 
 class ServingChat(ServingEngine):
@@ -27,7 +32,6 @@ class ServingChat(ServingEngine):
     def create_chat_completion(
         self,
         request: ChatCompletionRequest,
-        raw_request: Request,
     ) -> Union[ErrorResponse, ChatCompletionResponse]:
         """
         Chat completion API similar to OpenAI's API.
@@ -38,7 +42,13 @@ class ServingChat(ServingEngine):
 
         if request.logit_bias is not None and len(request.logit_bias) > 0:
             return self.create_error_response("logit_bias is not currently supported")
-        
+
+        if self.tokenizer is None:
+            return self.create_error_response(
+                "No tokenizer available. Chat API is not supported.",
+                status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
+            )
+
         try:
             prompt = self.tokenizer.apply_chat_template(
                 conversation=request.messages,
@@ -53,14 +63,14 @@ class ServingChat(ServingEngine):
         create_time = int(time())
         try:
             token_ids = self._check_prompt_and_tokenize(request, prompt=prompt)
-            samping_params = request.to_sampling_params()
+            sampling_params = request.to_sampling_params()
         except Exception as e:
             return self.create_error_response(str(e))
-        
+
         try:
             self.engine.generate(
-                prompt=prompt, 
-                sampling_params=samping_params,
+                prompt=prompt,
+                sampling_params=sampling_params,
                 request_id=request_id,
                 prompt_token_ids=token_ids,
             )
@@ -89,7 +99,8 @@ class ServingChat(ServingEngine):
                 # If the engine has nothing left to do and we never got a result,
                 # stop instead of spinning forever.
                 if (not finished and not request_outputs
-                        and not self.engine.has_unfinished_requests()):
+                    and not self.engine.has_unfinished_requests()
+                ):
                     break
         except Exception as exc:  # noqa: BLE001
             logger.exception(f"Failed to generate chat completion for request {request_id}")
@@ -115,7 +126,10 @@ class ServingChat(ServingEngine):
                         role=self.response_role,
                         content=output.text,
                     ),
-                    finish_reason=output.finish_reason,
+                    finish_reason=cast(
+                        Optional[Literal["stop", "length", "abort"]],
+                        output.finish_reason,
+                    ),
                 )
             )
 

@@ -16,7 +16,7 @@ from src.service.serving_engine import ServingEngine
 from src.utils import random_uuid
 
 
-class ServingChat(ServingEngine):
+class ServingChatEngine(ServingEngine):
 
     def __init__(
         self,

@@ -1,23 +1,24 @@
 import argparse
 import json
+from http import HTTPStatus
+
 import fastapi
 import uvicorn
-
-from http import HTTPStatus
-from time import time
-from loguru import logger
 from fastapi import Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from loguru import logger
 from pydantic import ValidationError
 
 from src.args import EngineArgs
 from src.defs import CompletionRequest, ErrorResponse
 from src.engine.engine import Engine
 from src.logger import setup_logging
-from src.utils import random_uuid
+from src.service.serving_completion import ServingCompletionEngine
 
 app = fastapi.FastAPI()
+
+serving_completion: ServingCompletionEngine
 
 def create_error_response(status_code: HTTPStatus, message: str) -> JSONResponse:
     return JSONResponse(
@@ -40,81 +41,10 @@ async def create_completion(raw_request: Request):
     except (json.JSONDecodeError, ValidationError) as exc:
         return create_error_response(HTTPStatus.BAD_REQUEST, f"Invalid request: {exc}")
 
-    model_name = request.model
-    error_check_ret = engine.check_model_supported(model_name)
-    if error_check_ret is not None:
-        return create_error_response(HTTPStatus.NOT_FOUND, error_check_ret)
-
-    if request.stream:
-        return create_error_response(HTTPStatus.BAD_REQUEST, "Streaming is not supported yet.")
-
-    request_id = f"cmpl-{random_uuid()}"
-    prompt = request.prompt
-    sampling_params = request.to_sampling_params()
-    create_time = int(time())
-    try:
-        engine.generate(
-            prompt=prompt,
-            sampling_params=sampling_params,
-            request_id=request_id,
-        )
-
-        # The engine processes requests one step at a time. Keep stepping until
-        # the request shows up in the outputs and all of its sequences finish.
-        final_output = None
-        finished = False
-        while not finished:
-            request_outputs = engine.step()
-            for request_output in request_outputs:
-                if request_output.request_id != request_id:
-                    continue
-                final_output = request_output
-                finished = all(
-                    output.finish_reason is not None
-                    for output in request_output.outputs
-                )
-            # If the engine has nothing left to do and we never got a result,
-            # stop instead of spinning forever.
-            if not finished and not request_outputs and not engine.has_unfinished_requests():
-                break
-    except Exception as exc:  # noqa: BLE001
-        logger.exception(f"Failed to generate completion for request {request_id}.")
-        return create_error_response(
-            HTTPStatus.INTERNAL_SERVER_ERROR,
-            f"Failed to generate completion: {exc}",
-        )
-
-    if final_output is None:
-        return create_error_response(
-            HTTPStatus.INTERNAL_SERVER_ERROR,
-            "Failed to generate completion.",
-        )
-
-    choices = []
-    completion_tokens = 0
-    for output in final_output.outputs:
-        text = prompt + output.text if request.echo else output.text
-        completion_tokens += len(output.token_ids)
-        choices.append({
-            "text": text,
-            "index": output.index,
-            "logprobs": None,
-            "finish_reason": output.finish_reason,
-        })
-
-    prompt_tokens = len(final_output.prompt_token_ids)
-    return JSONResponse(content={
-        "id": request_id,
-        "object": "text_completion",
-        "created": create_time,
-        "model": model_name,
-        "choices": choices,
-        "usage": {
-            "prompt_tokens": prompt_tokens,
-            "completion_tokens": completion_tokens,
-            "total_tokens": prompt_tokens + completion_tokens,
-        },
-    })
+    response = serving_completion.create_completion(request)
+    if isinstance(response, ErrorResponse):
+        return JSONResponse(content=response.model_dump(), status_code=response.code)
+    return JSONResponse(content=response.model_dump())
 
 if __name__ == "__main__":
     setup_logging()
@@ -151,6 +81,7 @@ if __name__ == "__main__":
         scheduler_config=scheduler_config,
         lora_config=lora_config,
     )
+    serving_completion = ServingCompletionEngine(engine=engine, model=model_config.model)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],

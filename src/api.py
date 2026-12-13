@@ -15,14 +15,13 @@ from src.args import EngineArgs
 from src.defs import CompletionRequest, ErrorResponse
 from src.engine.engine import Engine
 from src.logger import setup_logging
-from src.sampler_params import SamplerParams
 from src.utils import random_uuid
 
 app = fastapi.FastAPI()
 
 def create_error_response(status_code: HTTPStatus, message: str) -> JSONResponse:
     return JSONResponse(
-        ErrorResponse(message=message, type="invalid_request_error").model_dump(),
+        ErrorResponse(message=message, type="invalid_request_error", code=HTTPStatus.BAD_REQUEST.value).model_dump(),
         status_code=status_code
     )
 
@@ -51,25 +50,8 @@ async def create_completion(raw_request: Request):
 
     request_id = f"cmpl-{random_uuid()}"
     prompt = request.prompt
+    sampling_params = request.to_sampling_params()
     create_time = int(time())
-    try:
-        sampling_params = SamplerParams(
-            n=request.n,
-            best_of=request.best_of,
-            presence_penalty=request.presence_penalty,
-            frequency_penalty=request.frequency_penalty,
-            temperature=request.temperature,
-            top_p=request.top_p,
-            top_k=request.top_k,
-            stop=request.stop,
-            ignore_eos=request.ignore_eos,
-            max_tokens=request.max_tokens,
-            logprobs=request.logprobs,
-            use_beam_search=request.use_beam_search,
-        )
-    except ValueError as exc:
-        return create_error_response(HTTPStatus.BAD_REQUEST, f"Invalid request: {exc}")
-
     try:
         engine.generate(
             prompt=prompt,

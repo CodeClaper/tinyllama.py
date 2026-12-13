@@ -1,10 +1,11 @@
 import time
-from typing import Dict, List, Optional
+from typing import Dict, List, Literal, Optional, Union
 
 import torch
 from pydantic import BaseModel, Field
 
 from src.lora.request import LoRARequest
+from src.sampler_params import SamplerParams
 from src.sequence import SequenceGroup, SequenceStatus
 from src.utils import random_uuid
 
@@ -31,6 +32,66 @@ class CompletionRequest(BaseModel):
     top_k: int = -1
     ignore_eos: bool = False
     use_beam_search: bool = False
+
+    def to_sampling_params(self) -> SamplerParams:
+        return SamplerParams(
+            n=self.n,
+            best_of=self.best_of,
+            presence_penalty=self.presence_penalty,
+            frequency_penalty=self.frequency_penalty,
+            temperature=self.temperature,
+            top_p=self.top_p,
+            top_k=self.top_k,
+            stop=self.stop,
+            ignore_eos=self.ignore_eos,
+            max_tokens=self.max_tokens,
+            logprobs=self.logprobs,
+            use_beam_search=self.use_beam_search,
+        )
+
+
+class ChatCompletionRequest(BaseModel):
+    model: str
+    messages: Union[str, List[Dict[str, str]]]
+    temperature: float = 0.7
+    top_p: float = 1.0
+    n: int = 1
+    max_tokens: int = 256
+    stop: Optional[Union[str, List[str]]] = Field(default_factory=list)
+    stream: Optional[bool] = False
+    presence_penalty: float = 0.0
+    frequency_penalty: float = 0.0
+    logit_bias: Optional[Dict[str, float]] = None
+    user: Optional[str] = None
+    # Additional parameters supported by vLLM
+    best_of: Optional[int] = None
+    top_k: int = -1
+    ignore_eos: bool = False
+    use_beam_search: bool = False
+    stop_token_ids: Optional[List[int]] = Field(default_factory=list)
+    skip_special_tokens: Optional[bool] = True
+    spaces_between_special_tokens: Optional[bool] = True
+    add_generation_prompt: Optional[bool] = True
+    echo: Optional[bool] = False
+    repetition_penalty: Optional[float] = 1.0
+    min_p: Optional[float] = 0.0
+    include_stop_str_in_output: Optional[bool] = False
+    length_penalty: Optional[float] = 1.0
+
+    def to_sampling_params(self) -> SamplerParams:
+        return SamplerParams(
+            n=self.n,
+            best_of=self.best_of,
+            presence_penalty=self.presence_penalty,
+            frequency_penalty=self.frequency_penalty,
+            temperature=self.temperature,
+            top_p=self.top_p,
+            top_k=self.top_k,
+            stop=self.stop,
+            ignore_eos=self.ignore_eos,
+            max_tokens=self.max_tokens,
+            use_beam_search=self.use_beam_search,
+        )
 
 class CompletionOuput:
     """The output data of one completion ouput of a request."""
@@ -138,8 +199,8 @@ class ErrorResponse(BaseModel):
     object: str = "error"
     message: str
     type: str
-    param: str | None = None
-    code: str | None = None
+    code: int 
+    param: Optional[str] = None
 
 class ModelPermission(BaseModel):
     id: str = Field(default_factory=lambda: f"modelperm-{random_uuid()}")
@@ -167,4 +228,26 @@ class ModelCard(BaseModel):
 class ModelList(BaseModel):
     object: str = "list"
     data: list[ModelCard] = Field(default_factory=list)
+
+class UsageInfo(BaseModel):
+    prompt_tokens: int = 0
+    total_tokens: int = 0
+    completion_tokens: Optional[int] = 0
+
+class ChatMessage(BaseModel):
+    role: str
+    content: str
+
+class ChatCompletionResponseChoice(BaseModel):
+    index: int
+    message: ChatMessage
+    finish_reason: Optional[Literal["stop", "length", "abort"]] = None
+
+class ChatCompletionResponse(BaseModel):
+    id: str = Field(default_factory=lambda: f"chatcmpl-{random_uuid()}")
+    object: str = "chat.completion"
+    created: int = Field(default_factory=lambda: int(time.time()))
+    model: str
+    choices: List[ChatCompletionResponseChoice]
+    usage: UsageInfo
 

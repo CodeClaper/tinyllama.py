@@ -9,6 +9,8 @@ A lightweight and fast LLM inference engine **inspired by** [vLLM](https://githu
 - Pluggable model backends (Qwen2.5, Qwen3.5)
 - Load models from Hugging Face or a local directory
 - Configurable dtype with automatic selection from the model config
+- Paged KV cache with configurable block size and CPU swap space
+- Optional LoRA adapter support
 
 ## Requirements
 
@@ -40,17 +42,29 @@ python -m src.api --model Qwen/Qwen2.5-3B-Instruct --local-dir /path/to/model --
 
 Options:
 
-| Flag                | Default     | Description                                                              |
-| ------------------- | ----------- | ------------------------------------------------------------------------ |
-| `--model`           | required    | Hugging Face model name or path                                          |
-| `--host`            | `localhost` | Host to bind                                                             |
-| `--port`            | `8080`      | Port to listen on                                                        |
-| `--dtype`           | `auto`      | Weight/activation dtype: `auto`, `half`, `bfloat16`, `float`             |
-| `--download-dir`    | –           | Hugging Face cache directory to download weights into                    |
-| `--local-dir`       | –           | Local model directory; enables offline loading                           |
-| `--use-np-weights`  | `false`     | Save a numpy copy of weights for faster loading (up to 2x disk usage)    |
-| `--block-size`      | `16`        | KV-cache token block size: `8`, `16`, `32`                               |
-| `--swap_space`      | `8`         | CPU swap space (GB) per GPU                                              |
+| Flag                          | Default     | Description                                                                                   |
+| ----------------------------- | ----------- | --------------------------------------------------------------------------------------------- |
+| `--model`                     | required    | Hugging Face model name or local path                                                         |
+| `--tokenizer`                 | `--model`   | Hugging Face tokenizer name or path                                                           |
+| `--tokenizer-mode`            | `auto`      | `auto` uses the fast tokenizer when available; `slow` always uses the slow tokenizer          |
+| `--trust-remote-code`         | `false`     | Allow custom model code from Hugging Face                                                     |
+| `--host`                      | `localhost` | Host to bind                                                                                  |
+| `--port`                      | `8080`      | Port to listen on                                                                             |
+| `--dtype`                     | `auto`      | Weight/activation dtype: `auto`, `half`, `bfloat16`, `float`                                  |
+| `--max-model-len`             | auto        | Model context length; derived from the model config when unset                                |
+| `--download-dir`              | –           | Hugging Face cache directory to download weights into                                         |
+| `--local-dir`                 | –           | Local model directory; enables offline loading                                                |
+| `--use-np-weights`            | `false`     | Save a numpy copy of weights for faster loading (up to 2x disk usage)                         |
+| `--block-size`                | `16`        | KV-cache token block size: `8`, `16`, `32`                                                    |
+| `--swap_space`                | `4`         | CPU swap space (GB) per GPU                                                                   |
+| `--gpu-memory-utilization`    | `0.90`      | Fraction of GPU memory to use for the model executor (must be less than `1.0`)                |
+| `--max-num-batched-tokens`    | derived     | Maximum number of tokens processed in a single iteration                                      |
+| `--max-num-seqs`              | `256`       | Maximum number of sequences processed in a single iteration                                   |
+| `--max-paddings`              | `256`       | Maximum number of paddings in a batch                                                         |
+| `--enable-lora`               | `false`     | Enable LoRA adapter handling                                                                  |
+| `--max-loras`                 | `1`         | Maximum number of LoRAs in a single batch                                                     |
+| `--max-lora-rank`             | `16`        | Maximum LoRA rank                                                                             |
+| `--max-cpu-loras`             | `--max-loras` | Maximum number of LoRAs to keep in CPU memory                                               |
 
 `--local-dir` and `--download-dir` are mutually exclusive. When `--local-dir` is set, weights are loaded from that directory and no download is performed.
 
@@ -62,18 +76,22 @@ Options:
 curl http://localhost:8080/v1/models
 ```
 
+Returns the list of model names, e.g. `["qwen2.5", "qwen3.5"]`.
+
 ### Create a completion
 
 ```bash
 curl http://localhost:8080/v1/completions \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "qwen2.5",
+    "model": "Qwen/Qwen2.5-3B-Instruct",
     "prompt": "Hello, my name is",
     "max_tokens": 32
   }'
 ```
 
+> **Note:** The `model` field must match the value passed to `--model`; otherwise the request is rejected with a `404`.
+>
 > **Note:** Streaming responses are not supported yet. Set `"stream": false` (the default) to receive a single JSON response.
 
 ## Project Structure
@@ -81,20 +99,22 @@ curl http://localhost:8080/v1/completions \
 ```
 .
 ├── src/
-│   ├── api.py          # FastAPI application and CLI entrypoint
-│   ├── config.py       # Model and cache configuration
-│   ├── defs.py         # OpenAI-compatible request/response schemas
-│   ├── logger.py       # Loguru logging setup and uvicorn interception
-│   ├── sample_params.py # Sampling parameters
-│   ├── utils.py        # Shared utilities
+│   ├── api.py              # FastAPI application and CLI entrypoint
+│   ├── args.py             # CLI arguments and engine config construction
+│   ├── config.py           # Model, cache, scheduler, and LoRA configuration
+│   ├── defs.py             # OpenAI-compatible request/response schemas
+│   ├── logger.py           # Loguru logging setup and uvicorn interception
+│   ├── sampler_params.py   # Sampling parameters
+│   ├── utils.py            # Shared utilities
 │   ├── engine/
-│   │   └── engine.py   # Request handling and worker orchestration
-│   ├── model/
-│   │   ├── model_loader.py  # Model architecture resolution and loading
-│   │   ├── qwen25.py   # Qwen2.5 backend
-│   │   └── qwen35.py   # Qwen3.5 backend
+│   │   └── engine.py       # Request handling and worker orchestration
+│   ├── model_executor/
+│   │   ├── model_loader.py # Model architecture resolution and loading
+│   │   └── models/
+│   │       ├── qwen2.py    # Qwen2.5 backend
+│   │       └── qwen35.py   # Qwen3.5 backend
 │   └── worker/
-│       └── worker.py   # Model execution worker
+│       └── worker.py       # Model execution worker
 └── pyproject.toml
 ```
 

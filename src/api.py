@@ -11,14 +11,16 @@ from loguru import logger
 from pydantic import ValidationError
 
 from src.args import EngineArgs
-from src.defs import CompletionRequest, ErrorResponse
+from src.defs import ChatCompletionRequest, CompletionRequest, ErrorResponse
 from src.engine.engine import Engine
 from src.logger import setup_logging
+from src.service.serving_chat import ServingChatEngine
 from src.service.serving_completion import ServingCompletionEngine
 
 app = fastapi.FastAPI()
 
 serving_completion: ServingCompletionEngine
+serving_chat: ServingChatEngine
 
 def create_error_response(status_code: HTTPStatus, message: str) -> JSONResponse:
     return JSONResponse(
@@ -46,11 +48,27 @@ async def create_completion(raw_request: Request):
         return JSONResponse(content=response.model_dump(), status_code=response.code)
     return JSONResponse(content=response.model_dump())
 
+@app.post("/v1/chat/completions")
+async def create_chat_completion(raw_request: Request):
+    """ Chat completion API similar to OpenAI's API. """
+    try:
+        request = ChatCompletionRequest(**await raw_request.json())
+    except (json.JSONDecodeError, ValidationError) as exc:
+        return create_error_response(HTTPStatus.BAD_REQUEST, f"Invalid request: {exc}")
+
+    response = serving_chat.create_chat_completion(request)
+    if isinstance(response, ErrorResponse):
+        return JSONResponse(content=response.model_dump(), status_code=response.code)
+    return JSONResponse(content=response.model_dump())
+
+
 if __name__ == "__main__":
     setup_logging()
     parser = argparse.ArgumentParser(prog="python -m src.api", description="Tinyllama.py OpenAI-Compatible RESTful API server.")
     parser.add_argument("--host",       type=str, default="localhost", help="host name")
     parser.add_argument("--port",       type=int, default=8080, help="port number")
+    parser.add_argument("--chat-template", type=str,  default=None, help="The file path to the chat template, or the template in single-line form for the specified model.")
+    parser.add_argument("--response-role", type=str,  default="assistant", help="The role name to return if `request.add_generation_prompt=true0`.")
     parser.add_argument("--model",      type=str, required=True, help="name or path the huggingface model to use.")
     parser.add_argument("--tokenizer",  type=str, default=None, help="name or path the huggingface tokenizer to use.")
     parser.add_argument("--tokenizer-mode",  type=str, default="auto", choices=['auto', 'slow'], help='tokenizer mode, "auto" will use fast tokenizer if available, and "slow" will alway use the slow tokenizer.')
@@ -82,6 +100,7 @@ if __name__ == "__main__":
         lora_config=lora_config,
     )
     serving_completion = ServingCompletionEngine(engine=engine, model=model_config.model)
+    serving_chat = ServingChatEngine(engine=engine, model=model_config.model, response_role=args.response_role, chat_template=args.chat_template)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],

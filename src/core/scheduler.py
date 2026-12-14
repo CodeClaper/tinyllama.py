@@ -61,8 +61,11 @@ class Scheduler:
         self.swapped: Deque[SequenceGroup] = deque()
         self.last_logging_time: float = 0.0
         self.num_input_tokens: List[Tuple[float, int]] = []
-        self.prompt_limit = min(self.scheduler_config.max_model_len, self.scheduler_config.max_num_batched_tokens)
     
+    @property
+    def prompt_limit(self) -> int:
+        return min(self.scheduler_config.max_model_len, 
+                   self.scheduler_config.max_num_batched_tokens)
     @property
     def lora_enabled(self) -> bool:
         return bool(self.lora_config)
@@ -86,8 +89,7 @@ class Scheduler:
         if not self.swapped:
             ignored_seq_groups: List[SequenceGroup] = []
             scheduled: List[SequenceGroup] = []
-            # The total number of sequences on the fly, including
-            # requests in the generation phase.
+            # The total number of sequences on the fly, including requests in the generation phase.
             num_curr_seqs = sum(seq_group.get_num_seqs() for seq_group in self.running)
             curr_loras: Optional[Set[int]] = set(seq_group.lora_int_id for seq_group in self.running) if self.lora_enabled else None
             seq_lens: List[int] = []
@@ -273,7 +275,6 @@ class Scheduler:
        #  Sechdule sequence groups. 
        #  This function call changes the internal states of the scheduler
        #  such as self.running, self.swapped, and self.waiting
-
         scheduler_result = self._schedule()
         seq_group_metadata_list: List[SequenceGroupMetadata] = []
 

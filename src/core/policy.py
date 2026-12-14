@@ -45,5 +45,7 @@ class PolicyFactory:
 
     @classmethod
     def get_policy(cls, policy_name: str, **kwargs) -> Policy:
+        if policy_name not in cls._POLICY_REGISTRY:
+            raise ValueError(f"Not supported policy: {policy_name}")
         return cls._POLICY_REGISTRY[policy_name](**kwargs)
 

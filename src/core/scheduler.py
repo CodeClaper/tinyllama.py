@@ -7,7 +7,7 @@ from typing import Deque, Iterable, List, Dict, Optional, Set, Tuple
 from src.config import CacheConfig, LoRAConfig, SchedulerConfig
 from src.core.block_manager import AllocStatus, BlockSpaceManager
 from src.core.policy import PolicyFactory
-from src.sequence import Sequence, SequenceGroup, SequenceGroupMetadata, SamplerOutput, SequenceStatus
+from src.sequence import Sequence, SequenceGroup, SequenceGroupMetadata, SequenceStatus
 from src.sequence_data import SequenceData
 from src.utils import PreemptionMode
 

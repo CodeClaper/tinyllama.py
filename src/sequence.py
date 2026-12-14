@@ -44,7 +44,7 @@ class Sequence:
     def __init__(
         self,
         seq_id: int,
-        prompt: str,
+        prompt: Optional[str],
         prompt_token_ids: List[int],
         block_size: int,
         lora_request: Optional[LoRARequest] = None,
@@ -186,7 +186,7 @@ class SequenceGroup:
         self.prompt_logprobs: Optional[PromptLogprobs] = None
     
     @property
-    def prompt(self) -> str:
+    def prompt(self) -> Optional[str]:
         # All sequence in the group should have the same prompt. 
         # We use the prompt of an arbitrary sequence.
         return next(iter(self.seqs_dict.values())).prompt

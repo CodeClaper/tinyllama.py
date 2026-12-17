@@ -157,9 +157,9 @@ class ServingChatEngine(ServingEngine):
                     self.tokenizer.chat_template = f.read()
             except OSError:
                 self.tokenizer.chat_template = chat_template.encode().decode("unicode_escape")
-            logger.info(f"Using supplied chat template:\n{self.tokenizer.chat_template}")
+            logger.info("Using supplied chat template.")
         elif self.tokenizer.chat_template is not None:
-            logger.info(f"Using default chat template:\n{self.tokenizer.chat_template}")
+            logger.info("Using default chat template.")
         else:
             logger.warning("No chat template provide. Chat API will not work.")
 

@@ -1,12 +1,12 @@
 import time
-from typing import Dict, List, Literal, Optional, Union
-
 import torch
+
 from pydantic import BaseModel, Field
+from typing import Dict, List, Literal, Optional, Union
 
 from src.lora.request import LoRARequest
 from src.sampler_params import SamplerParams
-from src.sequence import SequenceGroup, SequenceStatus
+from src.sequence import SequenceStatus, SequenceGroup
 from src.utils import random_uuid
 
 KVCache = tuple[torch.Tensor, torch.Tensor]

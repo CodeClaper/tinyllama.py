@@ -130,7 +130,7 @@ class Scheduler:
 
                 lora_int_id = 0
                 if self.lora_enabled:
-                    assert curr_loras and self.lora_config
+                    assert curr_loras is not None and self.lora_config is not None
                     lora_int_id = seq_group.lora_int_id
                     if (lora_int_id > 0 and lora_int_id not in curr_loras and 
                         len(curr_loras) > self.lora_config.max_loras
@@ -159,7 +159,7 @@ class Scheduler:
                 seq_lens = new_seq_lens
 
                 if lora_int_id > 0:
-                    assert curr_loras
+                    assert curr_loras is not None
                     curr_loras.add(lora_int_id)
         
                 self.waiting.popleft()
@@ -221,7 +221,7 @@ class Scheduler:
                 seq_group = self.swapped[0]
                 lora_int_id = 0
                 if self.lora_enabled:
-                    assert curr_loras and self.lora_config
+                    assert curr_loras is not None and self.lora_config is not None
                     lora_int_id = seq_group.lora_int_id
                     if (lora_int_id > 0 and lora_int_id not in curr_loras 
                         and len(curr_loras) >= self.lora_config.max_loras
@@ -242,7 +242,7 @@ class Scheduler:
                     break
 
                 if lora_int_id > 0:
-                    assert curr_loras
+                    assert curr_loras is not None
                     curr_loras.add(lora_int_id)
                 
                 self.swapped.popleft()

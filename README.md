@@ -127,15 +127,43 @@ curl http://localhost:8080/v1/chat/completions \
 │   ├── config.py           # Model, cache, scheduler, and LoRA configuration
 │   ├── defs.py             # OpenAI-compatible request/response schemas
 │   ├── logger.py           # Loguru logging setup and uvicorn interception
+│   ├── platform.py         # Platform detection helpers
 │   ├── sampler_params.py   # Sampling parameters
+│   ├── sequence.py         # Sequence and sequence group state
+│   ├── sequence_data.py    # Per-sequence runtime data
+│   ├── tokenizer.py        # Tokenizer loading and management
 │   ├── utils.py            # Shared utilities
+│   ├── attention/
+│   │   ├── layer.py        # Attention layer abstraction
+│   │   ├── paged_attn.py   # Paged attention implementation
+│   │   ├── selector.py     # Attention backend selection
+│   │   └── backends/
+│   │       ├── abstract.py # Attention backend interface
+│   │       ├── flash_attn.py
+│   │       └── xformers.py
+│   ├── core/
+│   │   ├── block.py        # KV-cache block representation
+│   │   ├── block_manager.py # Block allocation and swapping
+│   │   ├── cache_engine.py # KV-cache engine
+│   │   ├── policy.py       # Scheduling policies
+│   │   └── scheduler.py    # Request scheduling
 │   ├── engine/
 │   │   └── engine.py       # Request handling and worker orchestration
+│   ├── lora/
+│   │   └── request.py      # LoRA adapter request definitions
 │   ├── model_executor/
 │   │   ├── model_loader.py # Model architecture resolution and loading
+│   │   ├── layers/
+│   │   │   ├── norm.py     # Normalization layers
+│   │   │   ├── rotary_embedding.py
+│   │   │   └── sampler.py  # Token sampling
 │   │   └── models/
 │   │       ├── qwen2.py    # Qwen2.5 backend
 │   │       └── qwen35.py   # Qwen3.5 backend
+│   ├── service/
+│   │   ├── serving_chat.py       # Chat completion handling
+│   │   ├── serving_completion.py # Text completion handling
+│   │   └── serving_engine.py     # Shared serving logic
 │   └── worker/
 │       └── worker.py       # Model execution worker
 └── pyproject.toml

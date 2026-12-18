@@ -29,7 +29,7 @@ class BlockAllocator:
 
     The allocator maintains a list of free blocks and allocates a block when requested.
     When a block is freed, its reference count is decremented. When the reference count
-    becomes zeor, the block is added back to the free list.
+    becomes zero, the block is added back to the free list.
     """
 
     def __init__(
@@ -144,6 +144,8 @@ class BlockSpaceManager:
         self, 
         seq_group: SequenceGroup,
     ) -> bool:
+        # Simple heuristic: If these is at least one free block
+        # for each sequence, we can append.
         num_free_gpu_blocks = self.gpu_allocator.get_num_free_blocks()
         num_seqs = seq_group.get_num_seqs(SequenceStatus.RUNNING)
         return num_free_gpu_blocks - num_seqs >= 0

@@ -76,7 +76,6 @@ class Scheduler:
     ) -> None:
         self.waiting.append(seq_group)
 
-
     def _schedule(self) -> SchedulerResult:
         # Blocks that need to be swapped or copied before model execution.
         blocks_to_swap_in: Dict[int, int] = {}

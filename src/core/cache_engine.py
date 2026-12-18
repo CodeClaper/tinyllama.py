@@ -37,9 +37,12 @@ class CacheEgnine:
         self.gpu_cache: List[KVCache] = []
         self.cpu_cache: List[KVCache] = []
 
-        #initialize the stream for caching operations.
+        # Initialize the stream for caching operations.
         self.cache_stream = torch.cuda.Stream()
         assert self.cache_stream != torch.cuda.current_stream()
+
+        # Initialize the events for stream synchronization.
+        self.events = [torch.cuda.Event() for _ in range(self.num_layers)]
 
     def initialize(self) -> None:
         """Allocate the GPU and CPU KV caches.
@@ -128,6 +131,7 @@ class CacheEgnine:
     
     def _swap(self, src: List[KVCache], dst: List[KVCache], src_to_dst: Dict[int, int]) -> None:
         with torch.cuda.stream(self.cache_stream):
+            self.cache_stream.wait_stream(torch.cuda.current_stream())
             for i in range(self.num_layers):
                 src_key_cache, src_value_cache = src[i]
                 dst_key_cache, dst_value_cache = dst[i]
@@ -135,5 +139,6 @@ class CacheEgnine:
                 _Cache.swap_blocks(src_key_cache, dst_key_cache, src_to_dst)
                 # Copy the value blocks.
                 _Cache.swap_blocks(src_value_cache, dst_value_cache, src_to_dst)
+                self.events[i].record(self.cache_stream)
 
 

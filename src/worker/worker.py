@@ -30,6 +30,7 @@ class Worker:
             cache_config=cache_config,
             model_config=model_config,
         )
+        self.cache_events = self.cache_engine.events
         self.block_size = cache_config.block_size
         self.attn_backend = get_attn_backend(
             self.model_config.dtype 
@@ -421,17 +422,8 @@ class Worker:
         blocks_to_swap_out: Dict[int, int],
         blocks_to_copy: Dict[int, List[int]],
     ) -> Dict[int, SequenceOutputs]:
-        # Handle caceh operatrions.
-        issued_cache_op = False
-        if blocks_to_swap_in:
-            self.cache_engine.swap_in(blocks_to_swap_in)
-            issued_cache_op = True
-        if blocks_to_swap_out:
-            self.cache_engine.swap_out(blocks_to_swap_out)
-            issued_cache_op = True
-        if blocks_to_copy:
-            self.cache_engine.copy(blocks_to_copy)
-            issued_cache_op = True
+        # Swap cache.
+        self._cache_swap(blocks_to_swap_in, blocks_to_swap_out, blocks_to_copy)
 
         input_tensor, position_tensor, attn_metadata, sampling_metadata = self._prepare_inputs(seq_group_metadata_list)
         kv_caches = self.cache_engine.get_kv_cache(Device.GPU)
@@ -460,7 +452,30 @@ class Worker:
         torch.manual_seed(seed)
         if torch.cuda.is_available():
             torch.cuda.manual_seed_all(seed)
-
+    
+    def _cache_swap(
+        self, 
+        blocks_to_swap_in: Dict[int, int],
+        blocks_to_swap_out: Dict[int, int],
+        blocks_to_copy: Dict[int, List[int]],
+    ) -> None:
+        # Handle caceh operatrions.
+        issued_cache_op = False
+        if blocks_to_swap_in:
+            self.cache_engine.swap_in(blocks_to_swap_in)
+            issued_cache_op = True
+        if blocks_to_swap_out:
+            self.cache_engine.swap_out(blocks_to_swap_out)
+            issued_cache_op = True
+        if blocks_to_copy:
+            self.cache_engine.copy(blocks_to_copy)
+            issued_cache_op = True
+        
+        cache_events = self.cache_events if issued_cache_op else None
+        # Wait for cache operatrions to finish.
+        if cache_events is not None:
+            for event in cache_events:
+                event.wait()
 
     def _pad_to_aligment(self, x: List[int], alignment: int, pad: int = 0) -> List[int]:
         num_pad = ((-len(x)) % alignment)

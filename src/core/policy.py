@@ -1,7 +1,12 @@
 
+import enum
 from collections import deque
-from typing import Deque, List
+from typing import Deque
 from src.sequence import SequenceGroup
+
+
+class PolicyType(enum.Enum):
+    FCFS = enum.auto()
 
 
 class Policy:
@@ -35,16 +40,14 @@ class FCFS(Policy):
     ) -> float:
         return now - seq_grop.arrival_time
 
-
-
 class PolicyFactory:
 
     _POLICY_REGISTRY = {
-        "fcfs": FCFS
+        PolicyType.FCFS: FCFS
     }
 
     @classmethod
-    def get_policy(cls, policy_name: str, **kwargs) -> Policy:
+    def get_policy(cls, policy_name: PolicyType, **kwargs) -> Policy:
         if policy_name not in cls._POLICY_REGISTRY:
             raise ValueError(f"Not supported policy: {policy_name}")
         return cls._POLICY_REGISTRY[policy_name](**kwargs)

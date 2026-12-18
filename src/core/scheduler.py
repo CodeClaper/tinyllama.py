@@ -6,7 +6,7 @@ from typing import Deque, Iterable, List, Dict, Optional, Set, Tuple
 
 from src.config import CacheConfig, LoRAConfig, SchedulerConfig
 from src.core.block_manager import AllocStatus, BlockSpaceManager
-from src.core.policy import PolicyFactory
+from src.core.policy import PolicyFactory, PolicyType
 from src.sequence import Sequence, SequenceGroup, SequenceGroupMetadata, SequenceStatus
 from src.sequence_data import SequenceData
 from src.utils import PreemptionMode
@@ -50,7 +50,7 @@ class Scheduler:
         self.scheduler_config = scheduler_config
         self.cache_config = cache_config
         self.lora_config = lora_config
-        self.policy = PolicyFactory.get_policy("fcfs")
+        self.policy = PolicyFactory.get_policy(PolicyType.FCFS)
         self.block_manager = BlockSpaceManager(cache_config=self.cache_config)
 
         # Sequence groups in the WAITING state.

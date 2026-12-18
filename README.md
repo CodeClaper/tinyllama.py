@@ -5,7 +5,7 @@ A lightweight and fast LLM inference engine **inspired by** [vLLM](https://githu
 ## Features
 
 - Lightweight, easy-to-run inference server
-- OpenAI-compatible `/v1/models` and `/v1/completions` endpoints
+- OpenAI-compatible `/v1/models`, `/v1/completions`, and `/v1/chat/completions` endpoints
 - Pluggable model backends (Qwen2.5, Qwen3.5)
 - Load models from Hugging Face or a local directory
 - Configurable dtype with automatic selection from the model config
@@ -65,6 +65,8 @@ Options:
 | `--max-loras`                 | `1`         | Maximum number of LoRAs in a single batch                                                     |
 | `--max-lora-rank`             | `16`        | Maximum LoRA rank                                                                             |
 | `--max-cpu-loras`             | `--max-loras` | Maximum number of LoRAs to keep in CPU memory                                               |
+| `--chat-template`             | –           | Chat template file path or single-line template string (defaults to the tokenizer template)  |
+| `--response-role`             | `assistant` | Role name used for generated chat completion messages                                         |
 
 `--local-dir` and `--download-dir` are mutually exclusive. When `--local-dir` is set, weights are loaded from that directory and no download is performed.
 
@@ -91,6 +93,27 @@ curl http://localhost:8080/v1/completions \
 ```
 
 > **Note:** The `model` field must match the value passed to `--model`; otherwise the request is rejected with a `404`.
+>
+> **Note:** Streaming responses are not supported yet. Set `"stream": false` (the default) to receive a single JSON response.
+
+### Create a chat completion
+
+```bash
+curl http://localhost:8080/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "Qwen/Qwen2.5-3B-Instruct",
+    "messages": [
+      {"role": "system", "content": "You are a helpful assistant."},
+      {"role": "user", "content": "Hello, my name is"}
+    ],
+    "max_tokens": 32
+  }'
+```
+
+> **Note:** The `model` field must match the value passed to `--model`; otherwise the request is rejected with a `404`.
+>
+> **Note:** Chat completions require a tokenizer and a chat template. A custom template can be supplied with `--chat-template` (a file path or a single-line template string); otherwise the tokenizer's default chat template is used.
 >
 > **Note:** Streaming responses are not supported yet. Set `"stream": false` (the default) to receive a single JSON response.
 
@@ -121,7 +144,7 @@ curl http://localhost:8080/v1/completions \
 ## Roadmap
 
 - [x] Implement `/v1/completions` inference
-- [ ] Implement `/v1/chat/completions`
+- [x] Implement `/v1/chat/completions` inference
 - [ ] Streaming responses
 - [ ] Complete weight loading for all supported model backends
 - [ ] OpenAI-compatible error handling

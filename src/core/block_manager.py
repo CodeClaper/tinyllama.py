@@ -102,9 +102,9 @@ class BlockSpaceManager:
         self, 
         seq_group: SequenceGroup,
     ) -> AllocStatus:
-        seqs = seq_group.get_seqs(status=SequenceStatus.WAITING)
         # Here we assume that all sequences in the group are the same prompt.
-        seq = seqs[0]
+        # This may not be true for preempted sequences.
+        seq = seq_group.get_seqs(status=SequenceStatus.WAITING)[0]
         num_required_blocks = len(seq.logic_token_blocks)
 
         if seq_group.prefix is not None and seq_group.prefix.allocated:

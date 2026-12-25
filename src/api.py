@@ -32,7 +32,7 @@ def create_error_response(status_code: HTTPStatus, message: str) -> JSONResponse
 @app.get("/v1/models")
 async def get_available_models():
     """Get all available models."""
-    models_list = ["qwen2.5", "qwen3.5"]
+    models_list = [serving_chat.model]
     return models_list
 
 @app.post("/v1/completions")

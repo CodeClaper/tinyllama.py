@@ -323,7 +323,7 @@ class Engine:
                 # This parent sequence has no children samples. Remove the parent
                 # sequence from the sequence grpup since it will not be used in 
                 # the future iteration.
-                parent.status =SequenceStatus.FINISHED_ABORTED
+                parent.status = SequenceStatus.FINISHED_ABORTED
                 seq_group.remove(parent.seq_id)
                 self.schduler.free_seq(parent)
                 continue

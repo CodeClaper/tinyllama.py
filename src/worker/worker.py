@@ -401,9 +401,9 @@ class Worker:
 
         # Calculate the number of blocks that can be allocated with 
         # the profiled peak memory.
-        torch.cuda.synchronize()
-        peak_memory = torch.cuda.max_memory_allocated()
-        total_gpu_memory = torch.cuda.get_device_properties(0).total_memory
+        torch.cuda.synchronize(self.device)
+        peak_memory = torch.cuda.max_memory_allocated(self.device)
+        total_gpu_memory = torch.cuda.get_device_properties(self.device).total_memory
         cache_block_size = self.cache_engine.calculate_cache_block_size(block_size)
         assert total_gpu_memory * gpu_memory_utilization - peak_memory >= 0, "Not enough GPU memory to run the engine."
         num_gpu_blocks = int((total_gpu_memory * gpu_memory_utilization - peak_memory) // cache_block_size)

@@ -90,7 +90,7 @@ class Worker:
             computed_len = seq_data.get_num_computed_tokens()
             token_chunk_size = seq_group_metadata.get_token_chunk_size()
 
-            #NOTE: we should use get_len hrer, because in case of preemption.
+            #NOTE: we should use get_len() here, because in case of preemption.
             # It contains ouput tokens.
             prefill_end = min(seq_data.get_len(), computed_len + token_chunk_size)
             prompt_tokens = seq_data.get_token_ids()[computed_len:prefill_end]

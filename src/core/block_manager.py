@@ -2,12 +2,8 @@ import enum
 from typing import List, Dict, Optional, Set, Tuple
 from src.config import CacheConfig
 from src.utils import Device
-from src.core.block import PhysicalTokenBlock
+from src.core.block import PhysicalTokenBlock, BlockTable
 from src.sequence import Sequence, SequenceGroup, SequenceStatus
-
-
-# Mapping: logical block number -> physical block.
-BlockTable = List[PhysicalTokenBlock]
 
 class AllocStatus(enum.Enum):
     """

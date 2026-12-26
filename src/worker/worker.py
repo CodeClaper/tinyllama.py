@@ -86,7 +86,6 @@ class Worker:
             # Use any sequence in the group.
             seq_id = seq_ids[0]
             seq_data = seq_group_metadata.seq_data[seq_id]
-            computed_block_nums = seq_group_metadata.computed_block_nums
             computed_len = seq_data.get_num_computed_tokens()
             token_chunk_size = seq_group_metadata.get_token_chunk_size()
 
@@ -101,14 +100,12 @@ class Worker:
             assert prefill_end == seq_data.get_len()
             prompt_lens.append(prompt_len)
             
-            if (computed_block_nums is not None 
-                and len(computed_block_nums) > 0
-                and self.sliding_window is None
-            ):
+            prefix = seq_group_metadata.prefix
+            if (prefix is not None and prefix.computed):
                 # Prefix prefill is not supported with sliding window.
-                computed_len = len(computed_block_nums) * self.block_size
+                computed_len = prefix.get_length()
                 prompt_tokens = prompt_tokens[computed_len:]
-                prefix_block_tables.append(computed_block_nums)
+                prefix_block_tables.append(prefix.get_block_numbers())
             else:
                 prefix_block_tables.append([])
                 # Right now, prefill start is always 0.

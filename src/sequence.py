@@ -4,6 +4,7 @@ import copy
 from typing import Any, Dict, List, Optional
 from src.core.block import LogicTokenBlock
 from src.lora.request import LoRARequest
+from src.prefix import Prefix
 from src.sampler_params import PromptLogprobs, SamplerParams
 from src.sequence_data import SequenceData
 
@@ -278,6 +279,7 @@ class SequenceGroupMetadata:
         block_tables: The block tables. (Seq id -> list of physical block number)
         token_chunk_size: The number of tokens to be processed. None if chunking is not required.
         lora_request: LoRA request.
+        prefix: The prefix of the prompt of the sequence group.
     """
 
     def __init__(
@@ -289,7 +291,7 @@ class SequenceGroupMetadata:
         block_tables: Optional[Dict[int, List[int]]], # Seq id -> list of physical block number.
         token_chunk_size: Optional[int] = None,
         lora_request: Optional[LoRARequest] = None,
-        computed_block_nums: Optional[List[int]] = None,
+        prefix: Optional[Prefix] = None,
     ) -> None:
         self.request_id = request_id
         self.is_prompt = is_prompt
@@ -298,7 +300,7 @@ class SequenceGroupMetadata:
         self.block_tables = block_tables
         self.token_chunk_size = token_chunk_size
         self.lora_request = lora_request
-        self.computed_block_nums = computed_block_nums
+        self.prefix = prefix
         if self.token_chunk_size is None:
             self.token_chunk_size = (
                 list(self.seq_data.values())[0].get_len()

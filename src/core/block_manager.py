@@ -1,7 +1,7 @@
 from typing import List, Dict, Optional, Set, Tuple
 from src.utils import Device
 from src.config import CacheConfig
-from src.core.block_allocator import BlockAllocator, AllocStatus
+from src.core.block_allocator import AllocStatus, CachedBlockAllocator, UnCachedBlockAllocator
 from src.core.block import PhysicalTokenBlock, BlockTable
 from src.sequence import Sequence, SequenceGroup, SequenceStatus
 
@@ -26,9 +26,15 @@ class BlockSpaceManager:
         self.watermark = watermark
         assert self.watermark > 0
         self.watermark_blocks = int(watermark * self.cache_config.num_gpu_blocks)
+
         self.enable_caching = enable_caching
-        self.gpu_allocator = BlockAllocator(Device.GPU, block_size=self.cache_config.block_size, num_blocks=self.cache_config.num_gpu_blocks)
-        self.cpu_allocator = BlockAllocator(Device.CPU, block_size=self.cache_config.block_size, num_blocks=self.cache_config.num_cpu_blocks)
+        if self.enable_caching:
+            self.gpu_allocator = CachedBlockAllocator(Device.GPU, block_size=self.cache_config.block_size, num_blocks=self.cache_config.num_gpu_blocks)
+            self.cpu_allocator = CachedBlockAllocator(Device.CPU, block_size=self.cache_config.block_size, num_blocks=self.cache_config.num_cpu_blocks)
+        else:
+            self.gpu_allocator = UnCachedBlockAllocator(Device.GPU, block_size=self.cache_config.block_size, num_blocks=self.cache_config.num_gpu_blocks)
+            self.cpu_allocator = UnCachedBlockAllocator(Device.CPU, block_size=self.cache_config.block_size, num_blocks=self.cache_config.num_cpu_blocks)
+
         # Mapping: seq_id -> BlockTable.
         self.block_tables :Dict[int, BlockTable] = {}
 

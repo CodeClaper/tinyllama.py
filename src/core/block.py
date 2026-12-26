@@ -3,6 +3,7 @@ from typing import List
 from src.utils import Device
 
 _BLANK_TOKEN_ID = -1
+DEFAULT_LAST_ACCESSED_TIME = -1
 
 class LogicTokenBlock:
 
@@ -44,15 +45,23 @@ class PhysicalTokenBlock:
         device: Device,
         block_id: int,
         block_size: int,
+        block_hash: int,
+        num_hashed_tokens: int,
     ) -> None:
         self.device = device
         self.block_id= block_id
         self.block_size = block_size
+        self.block_hash = block_hash
+        self.num_hashed_tokens = num_hashed_tokens
+        self.last_accessed = DEFAULT_LAST_ACCESSED_TIME
         self.ref_count = 0
+        self.computed = False
 
     def __repr__(self) -> str:
         return (f'PhysicalTokenBlock(device={self.device},  '
                 f'block_id={self.block_id}, '
+                f'block_size={self.block_size},'
+                f'last_accessed={self.last_accessed},'
                 f'ref_count={self.ref_count}')
 
 

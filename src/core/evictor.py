@@ -45,6 +45,10 @@ class Evictor(ABC):
         that have been freed but not evicted yet.
         """
 
+    @abstractmethod
+    def get_num_blocks(self) -> int:
+        pass
+
 class LRUEvictor(Evictor):
     """
     Evicts in a least-recently-used order using the last_accessed timestamp
@@ -88,6 +92,9 @@ class LRUEvictor(Evictor):
         block = self.free_table[block_hash]
         self.free_table.pop(block_hash)
         return block
+
+    def get_num_blocks(self) -> int:
+        return len(self.free_table)
 
 def make_evictor(policy: EvictionPolicy) -> Evictor:
     match policy:

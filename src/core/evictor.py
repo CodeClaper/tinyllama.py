@@ -12,8 +12,6 @@ class EvictionPolicy(enum.Enum):
 
     LRU = enum.auto()
 
-
-
 class Evictor(ABC):
     """
     The Evictor subclasses should be used by the BlockAllocator class to
@@ -23,12 +21,29 @@ class Evictor(ABC):
     @abstractmethod
     def __init__(self) -> None:
         pass
+    
+    @abstractmethod
+    def __contains__(self, block_hash: int) -> bool:
+        pass
 
     @abstractmethod
     def evict(self) -> PhysicalTokenBlock:
         """Return the eviction algorithm and returns the evicted block."""
         pass
 
+    @abstractmethod
+    def add(self, block: PhysicalTokenBlock):
+        """Adds block to the evictor, making it a candiate for eviction."""
+        pass
+    
+    @abstractmethod
+    def remove(self, block_hash: int) -> PhysicalTokenBlock:
+        """
+        Simply removes the block with the hash value block_hash from the evictor.
+        Caller is responsible for making sure that block_hash is contained in 
+        the evictor before calling remove. Should be used to 'bring back' blocks
+        that have been freed but not evicted yet.
+        """
 
 class LRUEvictor(Evictor):
     """
@@ -41,7 +56,9 @@ class LRUEvictor(Evictor):
     
     def __init__(self) -> None:
         self.free_table: OrderedDict[int, PhysicalTokenBlock] = OrderedDict()
-
+    
+    def __contains__(self, block_hash: int) -> bool:
+        return block_hash in self.free_table
 
     def evict(self) -> PhysicalTokenBlock:
         if len(self.free_table) == 0:
@@ -60,6 +77,17 @@ class LRUEvictor(Evictor):
         self.free_table.pop(evicted_block.block_hash)
         evicted_block.computed = False
         return evicted_block
+
+
+    def add(self, block: PhysicalTokenBlock):
+        self.free_table[block.block_hash] = block
+
+    def remove(self, block_hash: int) -> PhysicalTokenBlock:
+        if block_hash not in self.free_table:
+            raise ValueError("Attempting to remove block that's not in the evictor.")
+        block = self.free_table[block_hash]
+        self.free_table.pop(block_hash)
+        return block
 
 def make_evictor(policy: EvictionPolicy) -> Evictor:
     match policy:

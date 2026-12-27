@@ -10,6 +10,7 @@ A lightweight and fast LLM inference engine **inspired by** [vLLM](https://githu
 - Load models from Hugging Face or a local directory
 - Configurable dtype with automatic selection from the model config
 - Paged KV cache with configurable block size and CPU swap space
+- Optional automatic prefix caching
 - Optional LoRA adapter support
 
 ## Requirements
@@ -61,6 +62,7 @@ Options:
 | `--max-num-batched-tokens`    | derived     | Maximum number of tokens processed in a single iteration                                      |
 | `--max-num-seqs`              | `256`       | Maximum number of sequences processed in a single iteration                                   |
 | `--max-paddings`              | `256`       | Maximum number of paddings in a batch                                                         |
+| `--enable-prefix-caching`     | `false`     | Enable automatic prefix caching to reuse cached KV blocks for shared prompt prefixes          |
 | `--enable-lora`               | `false`     | Enable LoRA adapter handling                                                                  |
 | `--max-loras`                 | `1`         | Maximum number of LoRAs in a single batch                                                     |
 | `--max-lora-rank`             | `16`        | Maximum LoRA rank                                                                             |

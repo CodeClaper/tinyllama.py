@@ -74,6 +74,7 @@ if __name__ == "__main__":
     parser.add_argument("--tokenizer-mode",  type=str, default="auto", choices=['auto', 'slow'], help='tokenizer mode, "auto" will use fast tokenizer if available, and "slow" will alway use the slow tokenizer.')
     parser.add_argument("--trust-remote-code", action='store_true', help="trust remote code from huggingface," )
     parser.add_argument("--block-size", type=int, default=EngineArgs.block_size, choices=[8, 16, 32], help="token block size")
+    parser.add_argument("--enable-prefix-caching", action='store_true', help="Enables automatics prefix caching.")
     parser.add_argument("--swap_space", type=int, default=EngineArgs.swap_space, help="CPU swap space size (GB) per GPU.")
     parser.add_argument("--max-model-len", type=int, default=EngineArgs.max_model_len, help='model context length. If unspecifid, will be automatically derived from model.')
     parser.add_argument("--dtype",      type=str, default="auto", choices=['auto', 'half', 'bfloat16', 'float'], help='data type for model weights and activations. '

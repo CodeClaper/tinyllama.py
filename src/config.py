@@ -159,6 +159,7 @@ class CacheConfig:
         block_size: Size of a cache block in mumber of tokens.
         swap_space: Size of the CPU swap space per GPU(in GiB).
         gpu_memory_utilication: Fraction of GPU memory to use for the Engine execution.
+        enable_prefix_caching: Number of GPU blocks to use. 
     """
 
     def __init__(
@@ -167,6 +168,7 @@ class CacheConfig:
         swap_space: int,
         gpu_memory_utilization: float,
         sliding_window: Optional[int] = None,
+        enable_prefix_caching: bool = False,
     ) -> None:
         self.block_size = block_size
         self.gpu_memory_utilization = gpu_memory_utilization
@@ -174,6 +176,7 @@ class CacheConfig:
         self.num_gpu_blocks = 0
         self.num_cpu_blocks = 0
         self.sliding_window = sliding_window
+        self.enable_prefix_caching = enable_prefix_caching
         self._verify_args()
 
     def _verify_args(self):

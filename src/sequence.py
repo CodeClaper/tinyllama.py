@@ -4,6 +4,7 @@ import copy
 from typing import Any, Dict, List, Optional
 from src.core.block import LogicTokenBlock
 from src.lora.request import LoRARequest
+from src.prefix import Prefix
 from src.sampler_params import PromptLogprobs, SamplerParams
 from src.sequence_data import SequenceData
 
@@ -165,7 +166,6 @@ class SequenceGroup:
         sampling_params: The sampling parameters used to generate the outputs.
         arrival_time: The arrival time of the request.
         lora_request: LoRA request.
-        prefix: The prefix of the prompt of the sequence group.
     """
 
     def __init__(
@@ -175,14 +175,12 @@ class SequenceGroup:
         sampling_params: SamplerParams,
         arrival_time: float,
         lora_request: Optional[LoRARequest] = None,
-        prefix: Optional[Any] = None,
     ) -> None:
         self.request_id = request_id
         self.seqs_dict = {seq.seq_id: seq for seq in seqs}
         self.sampling_params = sampling_params
         self.arrival_time = arrival_time
         self.lora_request = lora_request
-        self.prefix = prefix
         self.prompt_logprobs: Optional[PromptLogprobs] = None
     
     @property
@@ -278,6 +276,9 @@ class SequenceGroupMetadata:
         block_tables: The block tables. (Seq id -> list of physical block number)
         token_chunk_size: The number of tokens to be processed. None if chunking is not required.
         lora_request: LoRA request.
+        computed_block_nums: The block numbers that are already computed and
+            can be reused in prefix caching. Tokens in these blocks are skipped
+            during prefill.
     """
 
     def __init__(

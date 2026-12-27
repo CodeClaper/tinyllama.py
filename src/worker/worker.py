@@ -86,11 +86,10 @@ class Worker:
             # Use any sequence in the group.
             seq_id = seq_ids[0]
             seq_data = seq_group_metadata.seq_data[seq_id]
-            computed_block_nums = seq_group_metadata.computed_block_nums
             computed_len = seq_data.get_num_computed_tokens()
             token_chunk_size = seq_group_metadata.get_token_chunk_size()
 
-            #NOTE: we should use get_len hrer, because in case of preemption.
+            #NOTE: we should use get_len() here, because in case of preemption.
             # It contains ouput tokens.
             prefill_end = min(seq_data.get_len(), computed_len + token_chunk_size)
             prompt_tokens = seq_data.get_token_ids()[computed_len:prefill_end]
@@ -101,6 +100,7 @@ class Worker:
             assert prefill_end == seq_data.get_len()
             prompt_lens.append(prompt_len)
             
+            computed_block_nums = seq_group_metadata.computed_block_nums
             if (computed_block_nums is not None 
                 and len(computed_block_nums) > 0
                 and self.sliding_window is None

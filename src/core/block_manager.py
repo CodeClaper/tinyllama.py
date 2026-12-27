@@ -1,67 +1,11 @@
-import enum
 from typing import List, Dict, Optional, Set, Tuple
-from src.config import CacheConfig
+from loguru import logger
+from itertools import takewhile
 from src.utils import Device
-from src.core.block import PhysicalTokenBlock
+from src.config import CacheConfig
+from src.core.block_allocator import AllocStatus, CachedBlockAllocator, UnCachedBlockAllocator
+from src.core.block import PhysicalTokenBlock, BlockTable
 from src.sequence import Sequence, SequenceGroup, SequenceStatus
-
-
-# Mapping: logical block number -> physical block.
-BlockTable = List[PhysicalTokenBlock]
-
-class AllocStatus(enum.Enum):
-    """
-    Result for BlockSpaceManager.can_allocate.
-
-    1. OK: seq_group can be allocated now.
-    2. LATER: seq_group cannot be allocated. 
-        The capacity of allocator is lager than seq_group required.
-    3. NEVER: seq_group can never be allocated.
-        The capacity is too large to be allocated in GPU.
-    """
-    OK = enum.auto()
-    LATER = enum.auto()
-    NEVER = enum.auto()
-
-class BlockAllocator:
-    """
-    Manages free physical token blocks for a device.
-
-    The allocator maintains a list of free blocks and allocates a block when requested.
-    When a block is freed, its reference count is decremented. When the reference count
-    becomes zero, the block is added back to the free list.
-    """
-
-    def __init__(
-        self,
-        device: Device,
-        block_size: int,
-        num_blocks: int,
-    ) -> None:
-        self.device = device
-        self.block_size = block_size
-        self.num_blocks = num_blocks
-        self.free_list: List[PhysicalTokenBlock] = []
-        for i in range(num_blocks):
-            block = PhysicalTokenBlock(device, i, block_size)
-            self.free_list.append(block)
-
-    def allocate(self) -> PhysicalTokenBlock:
-        if not self.free_list:
-            raise ValueError("Out of memory! No free blocks are available.")
-        block = self.free_list.pop()
-        block.ref_count += 1
-        return block
-
-    def free(self, block: PhysicalTokenBlock) -> None:
-        if block.ref_count == 0:
-            raise ValueError(f"Double freed! {block} is already freed.")
-        block.ref_count -= 1
-        if block.ref_count == 0:
-            self.free_list.append(block)
-    
-    def get_num_free_blocks(self) -> int:
-        return len(self.free_list)
 
 class BlockSpaceManager:
     
@@ -70,7 +14,11 @@ class BlockSpaceManager:
         cache_config: CacheConfig,
         watermark: float = 0.01,
         sliding_window: Optional[int] = None,
+        enable_caching: bool = False,
     ) -> None:
+        if enable_caching and sliding_window is not None:
+            raise NotImplementedError("Sliding window is not allowed wit prefix cache enabled!")
+
         self.cache_config = cache_config
         self.block_sliding_window = None
         if sliding_window is not None:
@@ -80,8 +28,16 @@ class BlockSpaceManager:
         self.watermark = watermark
         assert self.watermark > 0
         self.watermark_blocks = int(watermark * self.cache_config.num_gpu_blocks)
-        self.gpu_allocator = BlockAllocator(Device.GPU, block_size=self.cache_config.block_size, num_blocks=self.cache_config.num_gpu_blocks)
-        self.cpu_allocator = BlockAllocator(Device.CPU, block_size=self.cache_config.block_size, num_blocks=self.cache_config.num_cpu_blocks)
+
+        self.enable_caching = enable_caching
+        if self.enable_caching:
+            logger.info("Automiac prefix caching is enabled.")
+            self.gpu_allocator = CachedBlockAllocator(Device.GPU, block_size=self.cache_config.block_size, num_blocks=self.cache_config.num_gpu_blocks)
+            self.cpu_allocator = CachedBlockAllocator(Device.CPU, block_size=self.cache_config.block_size, num_blocks=self.cache_config.num_cpu_blocks)
+        else:
+            self.gpu_allocator = UnCachedBlockAllocator(Device.GPU, block_size=self.cache_config.block_size, num_blocks=self.cache_config.num_gpu_blocks)
+            self.cpu_allocator = UnCachedBlockAllocator(Device.CPU, block_size=self.cache_config.block_size, num_blocks=self.cache_config.num_cpu_blocks)
+
         # Mapping: seq_id -> BlockTable.
         self.block_tables :Dict[int, BlockTable] = {}
 
@@ -106,9 +62,6 @@ class BlockSpaceManager:
         # This may not be true for preempted sequences.
         seq = seq_group.get_seqs(status=SequenceStatus.WAITING)[0]
         num_required_blocks = len(seq.logic_token_blocks)
-
-        if seq_group.prefix is not None and seq_group.prefix.allocated:
-            num_required_blocks -= seq_group.prefix.get_num_blocks()
 
         if self.block_sliding_window is not None:
             num_required_blocks = min(num_required_blocks, self.block_sliding_window)
@@ -279,3 +232,77 @@ class BlockSpaceManager:
             for cpu_block, gpu_block in mapping.items()
         }
         return block_number_mapping
+
+    def access_all_blocks_in_seq(
+        self,
+        seq: Sequence,
+        access_time: float,
+    ) -> None:
+        if self.enable_caching:
+            # Update the last accessed time for all the block
+            # accessed in this step.
+            block_table = self.block_tables[seq.seq_id]
+            for block in block_table:
+                block.last_accessed = access_time
+
+    def get_all_computed_blocks(
+        self,
+        seq: Sequence,
+    ) -> List[int]:
+        if seq.seq_id not in self.block_tables:
+            return []
+        block_table = self.block_tables[seq.seq_id]
+        # NOTE We exclude the last block to avoid the case where the 
+        # entire prompt is cached. This would cause erroneous behavior
+        # in model runner.
+        return [
+            b.block_id
+            for b in takewhile(lambda b: b.computed, block_table[:-1])
+        ]
+
+    def get_common_computed_block_ids(
+        self,
+        seqs: List[Sequence],
+    ) -> List[int]:
+        """
+        Return the block ids that are common for a given sequence group.
+        
+        Used in prefill (can skip prefill of some blocks).
+        """
+        if not self.enable_caching:
+            return []
+        ids_list = [self.get_all_computed_blocks(seq) for seq in seqs]
+        ids_list = [ids for ids in ids_list if ids]
+        if not ids_list:
+            return []
+        common: List[int] = []
+        for block_ids in zip(*ids_list):
+            if len(set(block_ids)) != 1:
+                break
+            common.append(block_ids[0])
+        return common
+
+    def compute_full_blocks_in_seq(
+        self, 
+        seq: Sequence,
+    ) -> None:
+        if seq.seq_id not in self.block_tables:
+            return
+        max_full_block = seq.get_len() // self.cache_config.block_size - 1
+        block_table = self.block_tables[seq.seq_id]
+        if max_full_block == -1:
+            return
+        for i in reversed(range(max_full_block)):
+            if block_table[i].computed:
+                break
+            block_table[i].computed = True
+
+    
+    def mark_blocks_as_computed(
+        self, 
+        seq_group: SequenceGroup,
+    ) -> None:
+        if self.enable_caching:
+            for seq in seq_group.seqs_dict.values():
+                self.compute_full_blocks_in_seq(seq)
+

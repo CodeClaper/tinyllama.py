@@ -1,6 +1,6 @@
 from typing import List, Dict, Optional, Set, Tuple
-
 from loguru import logger
+from itertools import takewhile
 from src.utils import Device
 from src.config import CacheConfig
 from src.core.block_allocator import AllocStatus, CachedBlockAllocator, UnCachedBlockAllocator
@@ -62,9 +62,6 @@ class BlockSpaceManager:
         # This may not be true for preempted sequences.
         seq = seq_group.get_seqs(status=SequenceStatus.WAITING)[0]
         num_required_blocks = len(seq.logic_token_blocks)
-
-        if seq_group.prefix is not None and seq_group.prefix.allocated:
-            num_required_blocks -= seq_group.prefix.get_num_blocks()
 
         if self.block_sliding_window is not None:
             num_required_blocks = min(num_required_blocks, self.block_sliding_window)
@@ -235,3 +232,77 @@ class BlockSpaceManager:
             for cpu_block, gpu_block in mapping.items()
         }
         return block_number_mapping
+
+    def access_all_blocks_in_seq(
+        self,
+        seq: Sequence,
+        access_time: float,
+    ) -> None:
+        if self.enable_caching:
+            # Update the last accessed time for all the block
+            # accessed in this step.
+            block_table = self.block_tables[seq.seq_id]
+            for block in block_table:
+                block.last_accessed = access_time
+
+    def get_all_computed_blocks(
+        self,
+        seq: Sequence,
+    ) -> List[int]:
+        if seq.seq_id not in self.block_tables:
+            return []
+        block_table = self.block_tables[seq.seq_id]
+        # NOTE We exclude the last block to avoid the case where the 
+        # entire prompt is cached. This would cause erroneous behavior
+        # in model runner.
+        return [
+            b.block_id
+            for b in takewhile(lambda b: b.computed, block_table[:-1])
+        ]
+
+    def get_common_computed_block_ids(
+        self,
+        seqs: List[Sequence],
+    ) -> List[int]:
+        """
+        Return the block ids that are common for a given sequence group.
+        
+        Used in prefill (can skip prefill of some blocks).
+        """
+        if not self.enable_caching:
+            return []
+        ids_list = [self.get_all_computed_blocks(seq) for seq in seqs]
+        ids_list = [ids for ids in ids_list if ids]
+        if not ids_list:
+            return []
+        common: List[int] = []
+        for block_ids in zip(*ids_list):
+            if len(set(block_ids)) != 1:
+                break
+            common.append(block_ids[0])
+        return common
+
+    def compute_full_blocks_in_seq(
+        self, 
+        seq: Sequence,
+    ) -> None:
+        if seq.seq_id not in self.block_tables:
+            return
+        max_full_block = seq.get_len() // self.cache_config.block_size - 1
+        block_table = self.block_tables[seq.seq_id]
+        if max_full_block == -1:
+            return
+        for i in reversed(range(max_full_block)):
+            if block_table[i].computed:
+                break
+            block_table[i].computed = True
+
+    
+    def mark_blocks_as_computed(
+        self, 
+        seq_group: SequenceGroup,
+    ) -> None:
+        if self.enable_caching:
+            for seq in seq_group.seqs_dict.values():
+                self.compute_full_blocks_in_seq(seq)
+

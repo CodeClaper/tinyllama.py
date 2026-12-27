@@ -100,12 +100,15 @@ class Worker:
             assert prefill_end == seq_data.get_len()
             prompt_lens.append(prompt_len)
             
-            prefix = seq_group_metadata.prefix
-            if (prefix is not None and prefix.computed):
+            computed_block_nums = seq_group_metadata.computed_block_nums
+            if (computed_block_nums is not None 
+                and len(computed_block_nums) > 0
+                and self.sliding_window is None
+            ):
                 # Prefix prefill is not supported with sliding window.
-                computed_len = prefix.get_length()
+                computed_len = len(computed_block_nums) * self.block_size
                 prompt_tokens = prompt_tokens[computed_len:]
-                prefix_block_tables.append(prefix.get_block_numbers())
+                prefix_block_tables.append(computed_block_nums)
             else:
                 prefix_block_tables.append([])
                 # Right now, prefill start is always 0.

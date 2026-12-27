@@ -53,16 +53,17 @@ class PhysicalTokenBlock:
         self.block_size = block_size
         self.block_hash = block_hash
         self.num_hashed_tokens = num_hashed_tokens
-        self.last_accessed = DEFAULT_LAST_ACCESSED_TIME
+        self.last_accessed: float = DEFAULT_LAST_ACCESSED_TIME
         self.ref_count = 0
         self.computed = False
 
     def __repr__(self) -> str:
-        return (f'PhysicalTokenBlock(device={self.device},  '
-                f'block_id={self.block_id}, '
+        return (f'PhysicalTokenBlock(device={self.device},'
+                f'block_id={self.block_id},'
                 f'block_size={self.block_size},'
                 f'last_accessed={self.last_accessed},'
-                f'ref_count={self.ref_count}')
+                f'ref_count={self.ref_count},'
+                f'computed={self.computed})')
 
 
 # Mapping: logical block number -> physical block.

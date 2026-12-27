@@ -280,15 +280,6 @@ class Engine:
             request_ouput = RequestOutput.from_seq_group(seq_group)
             request_outputs.append(request_ouput)
 
-        # Update prefix state, now all the uncomputed prefixes are computed.
-        for seq_group in scheduled_seq_groups:
-            if (
-                seq_group.prefix is not None 
-                and seq_group.prefix.allocated
-                and not seq_group.prefix.computed
-            ):
-                seq_group.prefix.computed = True
-
         if self.log_stats:
             self._log_system_stats(scheduler_result.prompt_run, scheduler_result.num_batched_tokens)
         return request_outputs

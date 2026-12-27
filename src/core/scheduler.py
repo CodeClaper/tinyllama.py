@@ -281,15 +281,19 @@ class Scheduler:
        #  such as self.running, self.swapped, and self.waiting
         scheduler_result = self._schedule()
         seq_group_metadata_list: List[SequenceGroupMetadata] = []
+        now = time.monotonic()
 
         for seq_group in scheduler_result.scheduled_seq_groups:
             seq_data: Dict[int, SequenceData] = {}
             block_tables: Dict[int, List[int]] = {}
-            for seq in seq_group.get_seqs(status=SequenceStatus.RUNNING):
+            running: List[Sequence] = seq_group.get_seqs(status=SequenceStatus.RUNNING)
+            for seq in running:
                 seq_id = seq.seq_id
                 seq_data[seq_id] = seq.data
                 block_tables[seq_id] = self.block_manager.get_block_table(seq)
+                self.block_manager.access_all_blocks_in_seq(seq, now)
 
+            common_computed_block_nums = self.block_manager.get_common_computed_block_ids(running)
             seq_group_metadata = SequenceGroupMetadata(
                 request_id=seq_group.request_id,
                 is_prompt=scheduler_result.prompt_run,
@@ -297,8 +301,16 @@ class Scheduler:
                 sampling_params=seq_group.sampling_params,
                 block_tables=block_tables,
                 lora_request=seq_group.lora_request,
+                computed_block_nums=common_computed_block_nums,
             )
             seq_group_metadata_list.append(seq_group_metadata)
+        
+        #NOTE The batch has been created, we can assume all blocks in the 
+        # batch will hava been computed before the next scheduling invocation.
+        # This is because the engine assumes that a failure in model execution
+        # will crash the engine install / will not retry.
+        for seq_group in scheduler_result.scheduled_seq_groups:
+            self.block_manager.mark_blocks_as_computed(seq_group)
 
         return (seq_group_metadata_list, scheduler_result)
     

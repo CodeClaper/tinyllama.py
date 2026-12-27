@@ -1,4 +1,6 @@
 from typing import List, Dict, Optional, Set, Tuple
+
+from loguru import logger
 from src.utils import Device
 from src.config import CacheConfig
 from src.core.block_allocator import AllocStatus, CachedBlockAllocator, UnCachedBlockAllocator
@@ -29,6 +31,7 @@ class BlockSpaceManager:
 
         self.enable_caching = enable_caching
         if self.enable_caching:
+            logger.info("Automiac prefix caching is enabled.")
             self.gpu_allocator = CachedBlockAllocator(Device.GPU, block_size=self.cache_config.block_size, num_blocks=self.cache_config.num_gpu_blocks)
             self.cpu_allocator = CachedBlockAllocator(Device.CPU, block_size=self.cache_config.block_size, num_blocks=self.cache_config.num_cpu_blocks)
         else:

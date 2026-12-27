@@ -19,6 +19,7 @@ class EngineArgs:
     max_model_len: Optional[int] = None
     block_size: int = 16
     swap_space: int = 4  #GiB
+    enable_prefix_caching: bool = False
     gpu_memory_utilization: float = 0.90
     max_num_batched_tokens: Optional[int] = None
     max_num_seqs: int = 256
@@ -56,6 +57,7 @@ class EngineArgs:
             block_size=self.block_size, 
             swap_space=self.swap_space,
             gpu_memory_utilization=self.gpu_memory_utilization,
+            enable_prefix_caching=self.enable_prefix_caching,
         )
         scheduler_config = SchedulerConfig(
             max_num_batched_tokens=self.max_num_batched_tokens,

@@ -51,7 +51,11 @@ class Scheduler:
         self.cache_config = cache_config
         self.lora_config = lora_config
         self.policy = PolicyFactory.get_policy(PolicyType.FCFS)
-        self.block_manager = BlockSpaceManager(cache_config=self.cache_config)
+        self.block_manager = BlockSpaceManager(
+            cache_config=self.cache_config,
+            sliding_window=self.cache_config.sliding_window,
+            enable_caching=self.cache_config.enable_prefix_caching,
+        )
 
         # Sequence groups in the WAITING state.
         self.waiting: Deque[SequenceGroup] = deque()
